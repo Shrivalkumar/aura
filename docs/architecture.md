@@ -1,0 +1,125 @@
+# AURA Architecture
+
+AURA is a **modular monolith**: one FastAPI process hosts the API, the agent runtime and all engines. The modules have explicit boundaries and dependency directions, so they can be split later if a real need appears. A React SPA talks to the API over REST and a WebSocket.
+
+## Component map
+
+```mermaid
+flowchart LR
+  UI[React dashboard] -- REST / WS --> API[FastAPI api/*]
+  API --> SVC[services/container]
+  SVC --> TM[TaskManager]
+  TM --> TR[TaskRunner<br/>observe-decide-act-verify]
+  TR --> PL[Planner<br/>strategic / tactical / action]
+  TR --> OBS[Observer]
+  TR --> EX[ActionExecutor<br/>security boundary]
+  TR --> MEM[Memory engine]
+  PL --> RT[LLM Router]
+  RT --> PR[Provider adapters<br/>Gemini · Groq · OpenRouter · Cerebras · Ollama · Cohere]
+  EX --> POL[PolicyEngine]
+  EX --> APR[ApprovalService]
+  EX --> AUD[AuditLog]
+  EX --> KS[KillSwitch]
+  EX --> REG[ToolRegistry]
+  REG --> T1[browser tools] --> CM[ComputerManager]
+  REG --> T2[filesystem tools] --> PG[PathGuard]
+  REG --> T3[terminal/dev tools] --> CP[CommandPolicy]
+  REG --> T4[MCP tools]
+  CM --> BR[Playwright BrowserSession]
+  CM --> DS[DesktopSession]
+  OBS --> CM
+  OBS --> PER[Perception<br/>DOM · a11y · OCR · diff]
+  MEM --> DB[(SQLite / PostgreSQL)]
+  MEM -. optional .-> QD[(Qdrant)]
+  TM --> DB
+  AUD --> DB
+```
+
+## Dependency direction (enforced by convention, checked in review)
+
+```
+api → services → agent → {llm, tools, memory, skills, computer, perception, security} → {core, config, database, observability}
+```
+Lower layers never import `api`, `services` or `agent`. Tools receive the computer manager through `ToolContext` (typed `Any`) to avoid import cycles.
+
+## Core loop (one task)
+
+```mermaid
+sequenceDiagram
+  participant R as TaskRunner
+  participant P as Planner (LLM)
+  participant O as Observer
+  participant E as ActionExecutor
+  participant H as Human
+  R->>P: make_plan(objective, tools, memory)
+  P-->>R: Plan (subtasks, deps, postconditions)
+  loop until finished / budget exhausted
+    R->>O: observe()
+    O-->>R: elements + text (wrapped as untrusted) + screenshot
+    R->>P: next_action(plan, subtask, working memory, observation, last result)
+    P-->>R: NextAction (act | subtask_done | finish | replan | ask_user | give_up)
+    alt act
+      R->>E: execute(tool, args)
+      E->>E: validate args · kill switch · policy
+      opt needs approval
+        E->>H: approval request
+        H-->>E: approve / deny / timeout
+      end
+      E->>E: run with timeout → verify postcondition → audit
+      E-->>R: ActionResult
+    else subtask_done / finish
+      R->>P: verify(claim, postconditions, evidence)
+      P-->>R: VerificationVerdict (fail-closed)
+    end
+    R->>R: checkpoint
+  end
+  R->>P: report() → honest completed / incomplete
+```
+
+### Planning hierarchy
+- **Strategic and tactical** (`Planner.make_plan`): a single structured call returns a `Plan`. That plan is a strategy summary plus 1–20 subtasks, each with dependencies, priority, preconditions, postconditions and a step budget. The plan is validated: ids must be unique, every dependency must exist, and there must be no cycles.
+- **Action** (`Planner.next_action`): one structured `NextAction` per step. The decision vocabulary is closed (`act`, `subtask_done`, `finish`, `replan`, `ask_user`, `give_up`).
+- **Why structured output instead of native tool calling?** Free-tier models differ in how well they support tool calling, and some providers (Groq, Cerebras) cannot combine tools with `response_format`. Structured JSON validated by Pydantic is the most portable option. The executor validates tool arguments against each tool's own schema regardless (ADR-0003).
+- Only concise rationales are stored, never free-form chain-of-thought.
+
+### Verification and honesty
+- **Action level:** every state-changing tool implements `verify()` as a deterministic postcondition check, for example a file sha256 read back, a field value, a page fingerprint change, or the exit code.
+- **Subtask and task level:** an independent verification call judges the claim against recorded evidence. **It fails closed:** if the verifier is unavailable, the claim is rejected.
+- A task becomes `completed` only after final verification passes. The completed and incomplete lists come from plan state, not from model prose.
+
+### Recovery
+`agent/recovery/policy.py` classifies errors into a strategy: `retry`, `reobserve`, `change_approach`, `replan` or `abort`. The resulting hint goes into working memory. An identical failing action (same tool and args) is blocked after 2 failures, 3 consecutive failures trigger a replan, and replans are capped by `max_replans`. Per-subtask and per-task step budgets and a task wall-clock timeout bound everything.
+
+### State, checkpoints, resume
+- The task lifecycle is an explicit state machine (`agent/state/machine.py`): `pending → planning → running ⇄ waiting_approval / paused → completed | failed | cancelled`, plus `interrupted`.
+- After every step a checkpoint stores the plan, a working-memory snapshot, failure counters and evidence.
+- On startup, tasks that were active are marked `interrupted`. Steps that were mid-flight are marked failed with *outcome unknown*, and on resume the planner is told to check the state before repeating them. Non-idempotent actions are never blindly replayed.
+
+### Multi-agent delegation (optional, `options.delegate`)
+Plan subtasks can carry an `assigned_agent` role: research, coding, browser, data_analysis, verification or reporting. Each delegated subtask runs as a **child task** with role-specific tool subsets (the verification role gets read-only tools). Children share the same executor, policy and audit trail. Execution is sequential by default; with `options.parallel`, only subtasks whose dependencies are satisfied run concurrently, each in its own browser session.
+
+## Engines
+
+| Module | Responsibility | Key types |
+|---|---|---|
+| `llm/` | Provider-independent model access, capability routing, retries and fallback, usage tracking | `LLMProvider`, `ModelInfo`, `LLMRouter`, `catalog.yaml` |
+| `computer/` | Environment sessions: Playwright browser, desktop (mss + xdotool on X11) | `ComputerSession`, `ComputerManager`, `Observation` |
+| `perception/` | Layered perception (a11y/DOM → OCR → optional VLM), grounding, before/after diff | `PerceptionEngine`, `find_element`, `diff` |
+| `tools/` | Typed, permission-annotated capabilities | `Tool`, `ToolSpec`, `ToolRegistry` |
+| `security/` | Permissions, policy, approvals, audit, sandbox, kill switch, injection defenses | `PolicyEngine`, `PathGuard`, `CommandPolicy` |
+| `memory/` | Working, episodic and semantic/preference memory with provenance and conflict handling | `MemoryStore`, `WorkingMemory` |
+| `skills/` | Reusable validated workflows; proposal from demonstrations; validation before trust | `SkillDefinition`, `SkillRunner` |
+| `agent/` | Planner, runtime loop, executor, recovery, delegation | `TaskRunner`, `TaskManager`, `ActionExecutor` |
+
+## Persistence
+- **SQL** (SQLite in development, PostgreSQL in Compose and production): tasks, steps (the execution audit), checkpoints, approvals, audit log, LLM calls, memories, skills and screenshot metadata. The schema is managed by Alembic, and migrations run automatically on startup.
+- **Vectors:** embeddings are stored with each memory row and searched with numpy cosine similarity, which suits a single-user agent. Qdrant is an optional adapter, enabled when `AURA_QDRANT_URL` is set.
+- **Redis** is not required. The in-process `EventBus` handles live fan-out in a single process (ADR-0002).
+
+## Observability
+- structlog JSON or console logs, with secret redaction on every event.
+- Every LLM call is recorded: provider, model, purpose, tokens, latency, retries, error code, and cost, which stays `null` when unknown.
+- The audit log covers the full requested → decided → approved → result chain.
+- Every step is persisted with an optional screenshot and streamed over the WebSocket.
+- `/api/health` returns per-dependency checks.
+- OpenTelemetry: log fields follow semantic naming so an OTLP exporter can be added. No tracer is configured by default (see roadmap).

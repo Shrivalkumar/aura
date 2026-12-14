@@ -1,0 +1,41 @@
+name: create_python_venv
+description: Create a Python virtual environment inside a project directory.
+input_schema:
+  type: object
+  properties:
+    project_dir:
+      type: string
+      format: relative_path
+      minLength: 1
+      description: Project directory (created if missing)
+    venv_name:
+      type: string
+      default: .venv
+      pattern: "^[A-Za-z0-9._-]{1,64}$"
+      description: Name of the virtual environment directory
+  required: [project_dir]
+  additionalProperties: false
+preconditions:
+  - python3 is installed and allowed by the command policy
+steps:
+  - tool: fs_create_dir
+    description: Ensure the project directory exists
+    args:
+      path: "{{inputs.project_dir}}"
+  - tool: terminal_run
+    description: Create the virtual environment
+    args:
+      command: "python3 -m venv {{inputs.venv_name}}"
+      cwd: "{{inputs.project_dir}}"
+      timeout_s: 180
+expected_outcomes:
+  - "{{inputs.project_dir}}/{{inputs.venv_name}}/pyvenv.cfg exists"
+required_permissions: [WRITE, EXECUTE]
+validation:
+  checks:
+    - type: exit_code_zero
+      step: 1
+    - type: file_exists
+      path: "{{inputs.project_dir}}/{{inputs.venv_name}}/pyvenv.cfg"
+  sample_inputs:
+    project_dir: venv_demo

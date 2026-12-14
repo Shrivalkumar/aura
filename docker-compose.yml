@@ -1,0 +1,56 @@
+# AURA full stack. Usage:
+#   cp .env.example .env   # add at least one LLM key
+#   docker compose up --build
+#   open http://localhost:8080
+# Optional Qdrant: docker compose --profile qdrant up
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: aura
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aura-dev-only}
+      POSTGRES_DB: aura
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aura"]
+      interval: 5s
+      retries: 10
+
+  backend:
+    build: { context: ., dockerfile: deployment/sandbox/Dockerfile }
+    env_file: [{ path: .env, required: false }]
+    environment:
+      AURA_DATABASE_URL: postgresql+asyncpg://aura:${POSTGRES_PASSWORD:-aura-dev-only}@postgres:5432/aura
+      AURA_CORS_ORIGINS: '["http://localhost:8080"]'
+    depends_on:
+      postgres: { condition: service_healthy }
+    volumes:
+      - aura-data:/data
+      - ./workspace:/workspace          # the ONLY host directory the agent can touch
+    # Hardening: unprivileged, no new privileges, all capabilities dropped, resource limits.
+    user: "10001:10001"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: ["/tmp:size=512m", "/home/aura:size=256m"]
+    shm_size: "1gb"
+    deploy:
+      resources:
+        limits: { cpus: "2.0", memory: 3g }
+    ports: ["127.0.0.1:8000:8000"]
+
+  frontend:
+    build: { context: ., dockerfile: deployment/frontend.Dockerfile }
+    depends_on: [backend]
+    ports: ["127.0.0.1:8080:80"]
+
+  qdrant:
+    image: qdrant/qdrant:v1.12.4
+    profiles: [qdrant]
+    volumes: [qdrant:/qdrant/storage]
+    ports: ["127.0.0.1:6333:6333"]
+
+volumes:
+  pgdata:
+  aura-data:
+  qdrant:

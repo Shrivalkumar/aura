@@ -1,0 +1,6 @@
+<!doctype html><html><head><title>Shopping list</title></head><body>
+<h1>Shopping list</h1>
+<label for="item">Item name</label><input id="item" type="text">
+<button id="add" type="button" onclick="var v=document.getElementById('item').value; if(v){var li=document.createElement('li'); li.textContent=v; document.getElementById('list').appendChild(li); document.getElementById('count').textContent=document.getElementById('list').children.length; document.getElementById('item').value='';}">Add item</button>
+<p>Items: <span id="count">0</span></p><ul id="list"></ul>
+</body></html>

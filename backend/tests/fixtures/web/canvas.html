@@ -1,0 +1,11 @@
+<!doctype html>
+<html><head><title>Canvas</title><style>body{margin:0;background:#fff}</style></head>
+<body>
+<canvas id="c" width="900" height="300"></canvas>
+<script>
+const c = document.getElementById('c').getContext('2d');
+c.fillStyle = '#fff'; c.fillRect(0, 0, 900, 300);
+c.fillStyle = '#000'; c.font = 'bold 64px Arial, Helvetica, sans-serif';
+c.fillText('HELLO AURA 42', 40, 160);
+</script>
+</body></html>

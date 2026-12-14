@@ -1,0 +1,326 @@
+# AURA default model catalog and routing.
+#
+# Source: docs/model-providers.md (verified 2026-12-14). Model IDs churn; keep them here,
+# never in code. Override any part with a YAML file at AURA_LLM_CONFIG_FILE (same schema).
+# The override is deep-merged: mappings merge key by key, lists (e.g. a routing purpose,
+# a model's capabilities) are replaced wholesale. Set `disabled: true` on a model to hide it.
+#
+# Model fields: capabilities [chat, tools, structured, vision, stream, embeddings],
+# tier (strong | fast | small), context_window, embedding_dim, quirks, notes,
+# input_price_per_mtok / output_price_per_mtok (USD; leave unset = unknown; never invent).
+# STRUCTURED means native json_schema/json_object response_format. Models without it still
+# serve generate_structured through prompt emulation + validation + one repair attempt.
+#
+# Provider fields: base_url, native_base_url (cohere), health_path (GET; absolute URL or
+# path under base_url; null = tiny completion probe), extra_headers, notes, paid_only,
+# auto_fallback (false = only used when listed explicitly in routing).
+
+providers:
+  gemini:
+    base_url: https://generativelanguage.googleapis.com/v1beta/openai/
+    health_path: /models
+    notes: >-
+      Free tier (prompts may be used for training / human review). OpenAI-compat layer is beta.
+      json_schema response_format over raw HTTP is inferred, not verified. Thinking cannot be
+      disabled on Gemini 3/4 models.
+    models:
+      gemini-4-hydrogen:
+        capabilities: [chat, tools, structured, vision, stream]
+        tier: strong
+        context_window: 1048576
+        quirks: {structured_mode: json_schema}
+      gemini-3.8-flash:
+        capabilities: [chat, tools, structured, vision, stream]
+        tier: strong
+        context_window: 1048576
+        quirks: {structured_mode: json_schema}
+      gemini-3.5-flash-lite:
+        capabilities: [chat, tools, structured, vision, stream]
+        tier: fast
+        context_window: 1048576
+        quirks: {structured_mode: json_schema}
+      gemini-3.1-flash-lite:
+        # context and tool support unverified in the research pass
+        capabilities: [chat, vision, stream]
+        tier: fast
+        context_window: null
+        quirks: {structured_mode: prompt}
+      gemini-embedding-2:
+        capabilities: [embeddings]
+        tier: fast
+        context_window: 8192
+        embedding_dim: 3072
+      gemini-embedding-001:
+        capabilities: [embeddings]
+        tier: fast
+        context_window: 2048
+        embedding_dim: 3072
+
+  groq:
+    base_url: https://api.groq.com/openai/v1
+    health_path: /models
+    notes: >-
+      Free plan; ~8K TPM per model (partially verified). Structured output cannot be combined
+      with tools or streaming. No parallel tool calls on gpt-oss models. messages[].name rejected.
+    models:
+      openai/gpt-oss-120b:
+        capabilities: [chat, tools, structured, stream]
+        tier: strong
+        context_window: 131072
+        quirks: {structured_mode: json_schema, no_tools_with_response_format: true}
+      openai/gpt-oss-20b:
+        capabilities: [chat, tools, structured, stream]
+        tier: fast
+        context_window: 131072
+        quirks: {structured_mode: json_schema, no_tools_with_response_format: true}
+      llama-3.3-70b-versatile:
+        capabilities: [chat, tools, structured, stream]
+        tier: fast
+        context_window: 131072
+        quirks: {structured_mode: json_object, no_tools_with_response_format: true}
+      llama-3.1-8b-instant:
+        capabilities: [chat, tools, structured, stream]
+        tier: small
+        context_window: 131072
+        quirks: {structured_mode: json_object, no_tools_with_response_format: true}
+      qwen/qwen3.8-27b:
+        # preview model (evaluation only); max 3 images per request
+        capabilities: [chat, tools, structured, vision, stream]
+        tier: fast
+        context_window: 131072
+        quirks: {structured_mode: json_schema, no_tools_with_response_format: true}
+
+  openrouter:
+    base_url: https://openrouter.ai/api/v1
+    health_path: /key
+    extra_headers: {HTTP-Referer: AURA, X-Title: AURA}
+    notes: >-
+      Only :free models. 20 RPM; 50 requests/day unless 10+ credits were ever purchased.
+      Negative balance returns 402. Upstream free endpoints may log/train on prompts.
+      The free model list changes often.
+    models:
+      nvidia/nemotron-3-ultra-550b-a55b:free:
+        capabilities: [chat, tools, stream]
+        tier: strong
+        context_window: 1000000
+        quirks: {structured_mode: prompt}
+      meta/muse-ember-1.1:free:
+        capabilities: [chat, tools, structured, vision, stream]
+        tier: strong
+        context_window: 1048576
+        quirks: {structured_mode: json_schema, require_parameters: true}
+      nvidia/nemotron-3.5-lightning:free:
+        capabilities: [chat, tools, stream]
+        tier: fast
+        context_window: 1000000
+        quirks: {structured_mode: prompt}
+      google/gemma-4-26b-a4b-it:free:
+        capabilities: [chat, tools, structured, vision, stream]
+        tier: fast
+        context_window: 262144
+        quirks: {structured_mode: json_object, require_parameters: true}
+      nvidia/nemotron-3.5-super-vl:free:
+        capabilities: [chat, tools, structured, vision, stream]
+        tier: strong
+        context_window: 1000000
+        quirks: {structured_mode: json_schema, require_parameters: true}
+      google/gemma-4-31b-it:free:
+        capabilities: [chat, tools, structured, vision, stream]
+        tier: fast
+        context_window: 262144
+        quirks: {structured_mode: json_object, require_parameters: true}
+      nvidia/nemotron-3.5-embed-8b:free:
+        # embedding dimension unverified: read len(vector) from a probe call
+        capabilities: [embeddings]
+        tier: strong
+        context_window: 32768
+      nvidia/nemotron-3.5-embed-1b:free:
+        capabilities: [embeddings]
+        tier: fast
+        context_window: 32768
+
+  cohere:
+    base_url: https://api.cohere.ai/compatibility/v1
+    native_base_url: https://api.cohere.com/v2
+    # Endpoint assumed (not in the research doc); may count toward the trial monthly cap.
+    health_path: https://api.cohere.com/v1/models?page_size=1
+    auto_fallback: false
+    notes: >-
+      Trial key: 1,000 calls/month across ALL endpoints, not for production. Routed for
+      embeddings only by default and excluded from automatic chat fallbacks.
+    models:
+      command-a-reasoning-08-2025:
+        capabilities: [chat, tools, structured]
+        tier: strong
+        context_window: 256000
+        quirks: {structured_mode: json_object, cohere_response_format: true}
+      command-a-plus-05-2026:
+        capabilities: [chat, tools, structured, vision]
+        tier: strong
+        context_window: 128000
+        quirks: {structured_mode: json_object, cohere_response_format: true}
+      command-r7b-12-2024:
+        capabilities: [chat, tools, structured]
+        tier: fast
+        context_window: 128000
+        quirks: {structured_mode: json_object, cohere_response_format: true}
+      command-a-vision-07-2025:
+        capabilities: [chat, vision]
+        tier: strong
+        context_window: 128000
+        quirks: {structured_mode: prompt}
+      embed-v5.0-fast:
+        capabilities: [embeddings]
+        tier: fast
+        context_window: 128000
+        embedding_dim: 2048
+        quirks: {input_type: search_document}
+      embed-v5.0-pro:
+        capabilities: [embeddings]
+        tier: strong
+        context_window: 128000
+        embedding_dim: 2048
+        quirks: {input_type: search_document}
+
+  cerebras:
+    base_url: https://api.cerebras.ai/v1
+    health_path: /models
+    notes: >-
+      Trial credit only (one-time $5, needs a payment method, expires after 30 days); not a
+      permanent free tier. gpt-oss-120b is 5 RPM on the trial and rejects tools +
+      response_format together. Base64 images only.
+    models:
+      gpt-oss-120b:
+        capabilities: [chat, tools, structured, stream]
+        tier: strong
+        context_window: 65000  # docs: "65K" on the free trial (131K paid)
+        quirks: {structured_mode: json_schema, no_tools_with_response_format: true, max_tokens_field: max_completion_tokens}
+      qwen-3.8-27b:
+        capabilities: [chat, tools, structured, stream]
+        tier: fast
+        context_window: 64000  # docs: "64K" free (128K paid)
+        quirks: {structured_mode: json_schema, max_tokens_field: max_completion_tokens}
+      inkling-2-small:
+        # preview; evaluation until 2027-01-13; 2 images per request
+        capabilities: [chat, tools, structured, vision]
+        tier: fast
+        context_window: 64000
+        quirks: {structured_mode: json_schema, max_tokens_field: max_completion_tokens}
+
+  mistral:
+    base_url: https://api.mistral.ai/v1
+    health_path: /models
+    paid_only: true
+    notes: >-
+      PAID ONLY. Free-mode keys get HTTP 402 (code 2314) until pay-as-you-go is enabled.
+      Configured only when MISTRAL_API_KEY is set.
+    models:
+      mistral-large-latest:
+        capabilities: [chat, tools, structured, vision, stream]
+        tier: strong
+        context_window: null
+        quirks: {structured_mode: json_schema}
+      mistral-small-latest:
+        capabilities: [chat, tools, structured, vision, stream]
+        tier: fast
+        context_window: null
+        quirks: {structured_mode: json_schema}
+      mistral-embed:
+        capabilities: [embeddings]
+        tier: fast
+        embedding_dim: 1024
+
+  ollama:
+    # base_url comes from OLLAMA_BASE_URL (normalized to .../v1)
+    health_path: /models
+    notes: >-
+      Local; data stays on this machine. Models must be pulled first (ollama pull <tag>).
+      Default context is 4K on <24 GiB VRAM: set OLLAMA_CONTEXT_LENGTH. tool_choice is not
+      supported on /v1. json_schema support on /v1 is unconfirmed, so structured output is
+      emulated via the prompt.
+    models:
+      qwen3.8:27b:
+        capabilities: [chat, tools, vision, stream]
+        tier: strong
+        context_window: 262144
+        quirks: {structured_mode: prompt, no_tool_choice: true}
+      gpt-oss:20b:
+        capabilities: [chat, tools, stream]
+        tier: strong
+        context_window: 131072
+        quirks: {structured_mode: prompt, no_tool_choice: true}
+      gemma4:e4b:
+        capabilities: [chat, vision, stream]
+        tier: fast
+        context_window: 131072
+        quirks: {structured_mode: prompt, no_tool_choice: true}
+      gemma4:12b:
+        capabilities: [chat, vision, stream]
+        tier: fast
+        context_window: 131072
+        quirks: {structured_mode: prompt, no_tool_choice: true}
+      embeddinggemma:
+        capabilities: [embeddings]
+        tier: small
+        context_window: 2048
+        embedding_dim: 768  # from model card, unverified on Ollama pages
+      nomic-embed-text:
+        capabilities: [embeddings]
+        tier: small
+        context_window: 2048
+        embedding_dim: 768  # from model card, unverified on Ollama pages
+
+# Ordered candidates per purpose. Unconfigured providers and models lacking the required
+# capability are skipped; other configured models with the capability are appended as
+# fallbacks (strong tier first for planning, fast first for action/summarization).
+routing:
+  planning:
+    - {provider: gemini, model: gemini-4-hydrogen}
+    - {provider: groq, model: openai/gpt-oss-120b}
+    - {provider: openrouter, model: "nvidia/nemotron-3-ultra-550b-a55b:free"}
+    - {provider: cerebras, model: gpt-oss-120b}
+    - {provider: mistral, model: mistral-large-latest}
+    - {provider: ollama, model: "qwen3.8:27b"}
+  action:
+    - {provider: groq, model: openai/gpt-oss-20b}
+    - {provider: gemini, model: gemini-3.5-flash-lite}
+    - {provider: cerebras, model: qwen-3.8-27b}
+    - {provider: openrouter, model: "nvidia/nemotron-3.5-lightning:free"}
+    - {provider: mistral, model: mistral-small-latest}
+    - {provider: ollama, model: "qwen3.8:27b"}
+  vision:
+    - {provider: gemini, model: gemini-3.8-flash}
+    - {provider: openrouter, model: "nvidia/nemotron-3.5-super-vl:free"}
+    - {provider: groq, model: qwen/qwen3.8-27b}
+    - {provider: mistral, model: mistral-small-latest}
+    - {provider: ollama, model: "qwen3.8:27b"}
+  structured:
+    - {provider: groq, model: openai/gpt-oss-120b}
+    - {provider: gemini, model: gemini-3.8-flash}
+    - {provider: openrouter, model: "meta/muse-ember-1.1:free"}
+    - {provider: cerebras, model: qwen-3.8-27b}
+    - {provider: mistral, model: mistral-small-latest}
+  summarization:
+    - {provider: gemini, model: gemini-3.5-flash-lite}
+    - {provider: openrouter, model: "nvidia/nemotron-3.5-lightning:free"}
+    - {provider: groq, model: llama-3.3-70b-versatile}
+    - {provider: ollama, model: "gemma4:12b"}
+  # Not in the research table: mirrors planning/structured (a strong model checking results).
+  verification:
+    - {provider: gemini, model: gemini-3.8-flash}
+    - {provider: groq, model: openai/gpt-oss-120b}
+    - {provider: openrouter, model: "meta/muse-ember-1.1:free"}
+    - {provider: ollama, model: "qwen3.8:27b"}
+  # Embedding spaces are incompatible across models: callers must store the returned model id
+  # with their index and re-embed if it changes.
+  embeddings:
+    - {provider: gemini, model: gemini-embedding-2}
+    - {provider: ollama, model: embeddinggemma}
+    - {provider: cohere, model: embed-v5.0-fast}
+    - {provider: openrouter, model: "nvidia/nemotron-3.5-embed-1b:free"}
+    - {provider: mistral, model: mistral-embed}
+  general:
+    - {provider: gemini, model: gemini-3.5-flash-lite}
+    - {provider: groq, model: llama-3.3-70b-versatile}
+    - {provider: openrouter, model: "nvidia/nemotron-3.5-lightning:free"}
+    - {provider: ollama, model: "gemma4:12b"}

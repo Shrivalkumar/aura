@@ -1,0 +1,35 @@
+name: run_project_tests
+description: Run the test suite of a project and report whether it passes.
+input_schema:
+  type: object
+  properties:
+    path:
+      type: string
+      format: relative_path
+      minLength: 1
+      description: Project directory
+    runner:
+      type: string
+      enum: [pytest, unittest, jest, vitest, npm, ctest, cargo, go]
+      description: Optional test runner (auto-detected when omitted)
+  required: [path]
+  additionalProperties: false
+preconditions:
+  - The project has a test suite and its runner is allowed by the command policy
+steps:
+  - tool: run_tests
+    description: Run the tests
+    args:
+      path: "{{inputs.path}}"
+      runner: "{{inputs.runner}}"
+expected_outcomes:
+  - The test command exits with code 0
+required_permissions: [EXECUTE]
+validation:
+  checks:
+    - type: step_succeeded
+      step: 0
+    - type: exit_code_zero
+      step: 0
+  sample_inputs:
+    path: "."

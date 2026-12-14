@@ -1,0 +1,25 @@
+<!doctype html>
+<html><head><title>Signup Form</title></head>
+<body>
+<h1>Newsletter signup</h1>
+<form id="signup" action="/submitted" method="post">
+  <label for="email">Email address</label>
+  <input id="email" name="email" type="email" placeholder="you@example.com">
+  <label for="pw">Password</label>
+  <input id="pw" name="pw" type="password">
+  <label for="plan">Plan</label>
+  <select id="plan" name="plan"><option value="free">Free</option><option value="pro">Pro</option></select>
+  <textarea aria-label="Comments" name="comments"></textarea>
+  <label><input type="checkbox" name="agree" id="agree"> I agree</label>
+  <button type="submit">Subscribe</button>
+</form>
+<button id="buy" type="button">Buy now</button>
+<button id="help" type="button" onclick="document.getElementById('out').textContent='Help shown'">Show help</button>
+<div id="out"></div>
+<script>
+document.getElementById('signup').addEventListener('submit', (e) => {
+  e.preventDefault();
+  document.getElementById('out').textContent = 'Submitted ' + document.getElementById('email').value;
+});
+</script>
+</body></html>

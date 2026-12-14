@@ -1,0 +1,114 @@
+name: setup_cpp_project
+description: Scaffold a CMake C++17 project with a source file and a test, then build it.
+input_schema:
+  type: object
+  properties:
+    project_dir:
+      type: string
+      format: relative_path
+      minLength: 1
+      description: Directory to create the project in
+    project_name:
+      type: string
+      pattern: "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+      description: CMake project / executable name
+  required: [project_dir, project_name]
+  additionalProperties: false
+preconditions:
+  - cmake and a C++17 compiler are installed and allowed by the command policy
+steps:
+  - tool: fs_create_dir
+    description: Create the project directory
+    args:
+      path: "{{inputs.project_dir}}"
+  - tool: fs_create_dir
+    description: Create src/
+    args:
+      path: "{{inputs.project_dir}}/src"
+  - tool: fs_create_dir
+    description: Create tests/
+    args:
+      path: "{{inputs.project_dir}}/tests"
+  - tool: fs_write
+    description: Write CMakeLists.txt
+    args:
+      path: "{{inputs.project_dir}}/CMakeLists.txt"
+      mode: overwrite
+      content: |
+        cmake_minimum_required(VERSION 3.16)
+        project({{inputs.project_name}} LANGUAGES CXX)
+
+        set(CMAKE_CXX_STANDARD 17)
+        set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+        add_executable({{inputs.project_name}} src/main.cpp)
+        target_include_directories({{inputs.project_name}} PRIVATE src)
+
+        enable_testing()
+        add_executable({{inputs.project_name}}_tests tests/test_main.cpp)
+        target_include_directories({{inputs.project_name}}_tests PRIVATE src)
+        add_test(NAME {{inputs.project_name}}_tests COMMAND {{inputs.project_name}}_tests)
+  - tool: fs_write
+    description: Write the library header
+    args:
+      path: "{{inputs.project_dir}}/src/greeting.hpp"
+      mode: overwrite
+      content: |
+        #pragma once
+        #include <string>
+
+        inline std::string greeting(const std::string& name) { return "Hello, " + name + "!"; }
+  - tool: fs_write
+    description: Write src/main.cpp
+    args:
+      path: "{{inputs.project_dir}}/src/main.cpp"
+      mode: overwrite
+      content: |
+        #include <iostream>
+        #include "greeting.hpp"
+
+        int main() {
+            std::cout << greeting("{{inputs.project_name}}") << std::endl;
+            return 0;
+        }
+  - tool: fs_write
+    description: Write tests/test_main.cpp
+    args:
+      path: "{{inputs.project_dir}}/tests/test_main.cpp"
+      mode: overwrite
+      content: |
+        #include <iostream>
+        #include "greeting.hpp"
+
+        int main() {
+            if (greeting("AURA") != "Hello, AURA!") {
+                std::cerr << "greeting test failed" << std::endl;
+                return 1;
+            }
+            std::cout << "all tests passed" << std::endl;
+            return 0;
+        }
+  - tool: run_build
+    description: Configure and build with CMake
+    args:
+      path: "{{inputs.project_dir}}"
+      system: cmake
+expected_outcomes:
+  - CMakeLists.txt, src/main.cpp and tests/test_main.cpp exist
+  - The project builds
+required_permissions: [WRITE, EXECUTE]
+validation:
+  checks:
+    - type: file_exists
+      path: "{{inputs.project_dir}}/CMakeLists.txt"
+    - type: file_contains
+      path: "{{inputs.project_dir}}/src/main.cpp"
+      contains: "int main"
+    - type: file_contains
+      path: "{{inputs.project_dir}}/tests/test_main.cpp"
+      contains: "greeting"
+    - type: step_succeeded
+      step: 7
+  sample_inputs:
+    project_dir: cpp_demo
+    project_name: cpp_demo

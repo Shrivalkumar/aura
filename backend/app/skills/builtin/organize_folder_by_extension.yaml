@@ -1,0 +1,54 @@
+name: organize_folder_by_extension
+description: Organize files in a folder by moving every file with a given extension into a subfolder named after it.
+input_schema:
+  type: object
+  properties:
+    folder:
+      type: string
+      format: relative_path
+      minLength: 1
+      description: Folder to organize
+    extension:
+      type: string
+      pattern: "^[A-Za-z0-9]{1,16}$"
+      description: File extension without the dot (also the subfolder name)
+    files:
+      type: array
+      maxItems: 200
+      items:
+        type: string
+        pattern: "^[^/\\\\]+$"
+        maxLength: 255
+      description: File names (inside folder) to move; obtain them from fs_list
+  required: [folder, extension, files]
+  additionalProperties: false
+preconditions:
+  - The folder exists and the listed files are directly inside it
+steps:
+  - tool: fs_list
+    description: Inspect the folder
+    args:
+      path: "{{inputs.folder}}"
+  - tool: fs_create_dir
+    description: Create the extension subfolder
+    args:
+      path: "{{inputs.folder}}/{{inputs.extension}}"
+  - tool: fs_move
+    description: Move each file into the extension subfolder
+    for_each: files
+    args:
+      src: "{{inputs.folder}}/{{item}}"
+      dst: "{{inputs.folder}}/{{inputs.extension}}/{{item}}"
+expected_outcomes:
+  - "Listed files are inside {{inputs.folder}}/{{inputs.extension}}"
+required_permissions: [READ, WRITE]
+validation:
+  checks:
+    - type: step_succeeded
+      step: 2
+    - type: file_exists
+      path: "{{inputs.folder}}/{{inputs.extension}}"
+  sample_inputs:
+    folder: organize_demo
+    extension: txt
+    files: []

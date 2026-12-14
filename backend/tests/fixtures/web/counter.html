@@ -1,0 +1,12 @@
+<!doctype html>
+<html><head><title>Counter</title></head>
+<body>
+<h1>Counter</h1>
+<p>Count: <span id="count">0</span></p>
+<button id="inc" onclick="document.getElementById('count').textContent = String(Number(document.getElementById('count').textContent) + 1)">Increment</button>
+<button id="noop" type="button">Does nothing</button>
+<button id="late" type="button" onclick="setTimeout(() => { document.getElementById('status').textContent = 'Loaded later'; }, 300)">Load later</button>
+<p id="status"></p>
+<div style="height: 3000px">tall content</div>
+<p>Bottom of page</p>
+</body></html>
