@@ -34,9 +34,10 @@ from pydantic import SecretStr
 
 from app.core.errors import (
     AuthenticationFailed,
-    CapabilityUnsupported,
+    BillingRequired,
     ContextOverflow,
     InvalidModelOutput,
+    LLMCapabilityUnsupported,
     LLMError,
     LLMTimeout,
     ProviderUnavailable,
@@ -44,6 +45,7 @@ from app.core.errors import (
 )
 from app.llm.base import (
     Capability,
+    EmbedInputType,
     GenerationParams,
     ImagePart,
     LLMProvider,
@@ -66,14 +68,6 @@ _CONTEXT_RE = re.compile(
 )
 _DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*s\s*$")
 _MAX_ERROR_SNIPPET = 400
-
-
-class BillingRequired(LLMError):
-    """HTTP 402: the account needs credits / pay-as-you-go. Not retryable."""
-
-    code = "billing_required"
-    http_status = 402
-    retryable = False
 
 
 def _now_ms() -> float:
@@ -194,7 +188,7 @@ def normalize_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 fn["description"] = t["description"]
             out.append({"type": "function", "function": fn})
         else:
-            raise CapabilityUnsupported(f"unrecognized tool definition: keys={sorted(t)}")
+            raise LLMCapabilityUnsupported(f"unrecognized tool definition: keys={sorted(t)}")
     return out
 
 
@@ -240,7 +234,7 @@ class OpenAICompatibleProvider(LLMProvider):
     def _quirks(self, model: str) -> dict[str, Any]:
         try:
             return self.model_info(model).quirks
-        except CapabilityUnsupported:
+        except LLMCapabilityUnsupported:
             return {}
 
     async def aclose(self) -> None:
@@ -503,7 +497,10 @@ class OpenAICompatibleProvider(LLMProvider):
         msg = Message(role="user", content=[TextPart(text=prompt), image])
         return await self._complete(model, self._base_payload(model, [msg], params), params)
 
-    async def embed(self, model: str, texts: list[str]) -> list[list[float]]:
+    async def embed(
+        self, model: str, texts: list[str], *, input_type: EmbedInputType | None = None
+    ) -> list[list[float]]:
+        # The OpenAI /embeddings contract has no input-type field: ``input_type`` is ignored here.
         info = self.require(model, Capability.EMBEDDINGS)
         if not texts:
             return []

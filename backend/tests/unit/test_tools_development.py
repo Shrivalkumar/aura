@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from app.config.settings import Settings
-from app.core.errors import PathOutsideSandbox, ToolError, ToolInputInvalid
+from app.core.errors import CommandNotAllowed, PathOutsideSandbox, ToolError, ToolInputInvalid
 from app.security.permissions import Permission
 from app.tools.base import ToolContext
 from app.tools.development import build_development_tools
@@ -140,13 +140,18 @@ async def test_git_repo_hooks_and_fsmonitor_disabled(tool_ctx: ToolContext, work
     monitor = repo / "monitor.sh"
     monitor.write_text(f"#!/bin/sh\ntouch {marker}\n")
     monitor.chmod(0o755)
+    (repo / "README.md").write_text("changed\n")
+    # Repo hooks are neutralized (core.hooksPath override): the commit succeeds without running them.
+    await call("git_commit", tool_ctx, path="repo", message="m", all=True)
+    assert not marker.exists(), "repo-controlled hook executed"
+    # Program-spawning repo config (fsmonitor, pager) makes AURA refuse to run git at all.
     git(repo, "config", "core.fsmonitor", str(monitor))
     git(repo, "config", "core.pager", f"touch {marker}")
-    (repo / "README.md").write_text("changed\n")
-    await call("git_status", tool_ctx, path="repo")
-    await call("git_diff", tool_ctx, path="repo")
-    await call("git_commit", tool_ctx, path="repo", message="m", all=True)
-    assert not marker.exists(), "repo-controlled hook/fsmonitor/pager executed"
+    (repo / "README.md").write_text("changed again\n")
+    for tool, kwargs in (("git_status", {}), ("git_diff", {}), ("git_commit", {"message": "m", "all": True})):
+        with pytest.raises(CommandNotAllowed):
+            await call(tool, tool_ctx, path="repo", **kwargs)
+    assert not marker.exists(), "repo-controlled fsmonitor/pager executed"
 
 
 def test_detection(tmp_path: Path) -> None:

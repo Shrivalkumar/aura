@@ -41,7 +41,7 @@ async def test_install_builtins_is_idempotent(db: Database) -> None:
         "run_project_tests",
         "setup_cpp_project",
     }
-    assert all(r.status == "validated" and r.source == "builtin" for r in first)
+    assert all(r.status == "proposed" and r.source == "builtin" for r in first)  # unvalidated until run
     second = await install_builtin_skills(store)
     assert [r.id for r in second] == [r.id for r in first]
     assert len(await store.list()) == len(first)

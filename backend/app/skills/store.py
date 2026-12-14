@@ -159,9 +159,32 @@ class SkillStore:
             return _to_record(row)
 
     async def upsert_builtin(self, definition: SkillDefinition) -> SkillRecord:
-        """Install a builtin as validated; a new version is created only when the definition changed."""
+        """Install a builtin as ``proposed`` (unvalidated); a new version only when the definition changed.
+
+        Builtins earn ``validated`` the same way as any other skill: by passing ``validate_skill``
+        (``POST /api/skills/{id}/validate`` or ``SkillService.validate_builtins``). An unchanged
+        builtin keeps whatever status a real validation gave it. A row left ``validated`` by the
+        old parse-only install (no run report) is demoted to ``proposed``.
+        """
         builtins_ = [r for r in await self.list(name=definition.name) if r.source == "builtin"]
         if builtins_ and _comparable(builtins_[0].definition) == _comparable(definition):
-            return builtins_[0]
-        report = {"builtin": True, "detail": "definition parsed and checked at install time"}
-        return await self.create(definition, status="validated", source="builtin", validation_report=report)
+            current = builtins_[0]
+            if current.status == "validated" and _parse_only_report(current.validation_report):
+                log.info("skill.builtin_demoted", skill_id=current.id, name=current.name)
+                return await self.set_status(current.id, "proposed")
+            return current
+        return await self.create(
+            definition, status="proposed", source="builtin", validation_report=dict(BUILTIN_UNVALIDATED_REPORT)
+        )
+
+
+BUILTIN_UNVALIDATED_REPORT: dict[str, Any] = {
+    "builtin": True,
+    "validated": False,
+    "detail": "builtin definition parsed at install time; not yet run. Validate it to mark it validated.",
+}
+
+
+def _parse_only_report(report: dict[str, Any] | None) -> bool:
+    """True for reports that do not come from an actual validation run."""
+    return not report or ("steps" not in report and "checks" not in report)

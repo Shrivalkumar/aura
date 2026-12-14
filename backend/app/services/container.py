@@ -17,10 +17,12 @@ from app.agent.runtime.manager import TaskManager
 from app.agent.runtime.observer import Observer
 from app.agent.runtime.skill_task import SkillTaskRunner
 from app.agent.state.repository import TaskRepository
+from app.computer.base import ComputerManagerProtocol
 from app.config.settings import Settings
 from app.core.events import EventBus
 from app.database.models import LLMCallRow
 from app.database.session import Database
+from app.llm.base import EmbedInputType
 from app.llm.registry import ProviderRegistry, build_provider_registry, load_catalog
 from app.llm.router import CallRecord, LLMRouter
 from app.memory.store import MemoryStore
@@ -41,13 +43,20 @@ log = get_logger(__name__)
 
 
 class RouterEmbedder:
-    """Memory Embedder backed by the LLM router (None-safe: raises if no embedding provider)."""
+    """Memory Embedder backed by the LLM router (None-safe: raises if no embedding provider).
+
+    ``input_type`` is optional so the call stays compatible with the memory ``Embedder``
+    protocol: memory writes should pass ``"document"`` and searches ``"query"``; ``None``
+    keeps each provider's default (symmetric) behaviour.
+    """
 
     def __init__(self, router: LLMRouter) -> None:
         self.router = router
 
-    async def embed(self, texts: list[str]) -> tuple[list[list[float]], str]:
-        return await self.router.embed(texts)
+    async def embed(
+        self, texts: list[str], *, input_type: EmbedInputType | None = None
+    ) -> tuple[list[list[float]], str]:
+        return await self.router.embed(texts, input_type=input_type)
 
 
 @dataclass
@@ -67,7 +76,7 @@ class Container:
     manager: TaskManager
     providers: ProviderRegistry | None
     router: LLMRouter | None
-    computer: Any
+    computer: ComputerManagerProtocol | None
     memory_store: MemoryStore | None
     memory: MemoryService | None
     skills: SkillService | None
@@ -198,7 +207,7 @@ def build_container(settings: Settings, *, llm_override: Any = None) -> Containe
         log.error("llm_init_failed", exc_info=True)
 
     # --- computer
-    computer: Any = None
+    computer: ComputerManagerProtocol | None = None
     try:
         from app.computer.manager import ComputerManager
 
@@ -226,13 +235,17 @@ def build_container(settings: Settings, *, llm_override: Any = None) -> Containe
             errors[f"tools.{name}"] = f"{type(e).__name__}: {e}"
             log.error("tool_init_failed", group=name, exc_info=True)
 
+    # MCP servers run external code: discovery and tool registration only when explicitly enabled.
     mcp: Any = None
-    try:
-        from app.tools.mcp.manager import McpManager
+    if settings.mcp_enabled:
+        try:
+            from app.tools.mcp.manager import McpManager
 
-        mcp = McpManager.from_settings(settings)
-    except Exception as e:
-        errors["mcp"] = f"{type(e).__name__}: {e}"
+            mcp = McpManager.from_settings(settings)
+        except Exception as e:
+            errors["mcp"] = f"{type(e).__name__}: {e}"
+    else:
+        log.info("mcp_disabled", hint="set AURA_MCP_ENABLED=true to start MCP servers")
 
     executor = ActionExecutor(
         registry=registry,

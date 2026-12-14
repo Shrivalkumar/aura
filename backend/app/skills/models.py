@@ -46,11 +46,32 @@ class ValidationCheck(BaseModel):
         return self
 
 
+MAX_SETUP_FILES = 20
+MAX_SETUP_FILE_BYTES = 100_000
+_SETUP_PATH_RX = re.compile(r"^(?!/)(?!.*(?:^|/)\.\.(?:/|$))[A-Za-z0-9._/\-]{1,255}$")
+
+
 class SkillValidation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     checks: list[ValidationCheck] = Field(default_factory=list)
     sample_inputs: dict[str, Any] = Field(default_factory=dict)
+    # Fixture files written (via fs_write, through the executor) into the validation scratch
+    # directory before the steps run, e.g. a tiny test suite for a "run the tests" skill.
+    # Keys are paths relative to the scratch directory; no templates, no "..", no absolute paths.
+    setup_files: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("setup_files")
+    @classmethod
+    def _setup_files(cls, v: dict[str, str]) -> dict[str, str]:
+        if len(v) > MAX_SETUP_FILES:
+            raise ValueError(f"at most {MAX_SETUP_FILES} setup files")
+        for path, content in v.items():
+            if not _SETUP_PATH_RX.match(path):
+                raise ValueError(f"invalid setup file path '{path[:80]}': must be a plain relative path")
+            if len(content.encode()) > MAX_SETUP_FILE_BYTES:
+                raise ValueError(f"setup file '{path}' exceeds {MAX_SETUP_FILE_BYTES} bytes")
+        return v
 
 
 class SkillDefinition(BaseModel):

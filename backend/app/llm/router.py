@@ -37,6 +37,7 @@ from app.core.errors import (
 )
 from app.llm.base import (
     Capability,
+    EmbedInputType,
     GenerationParams,
     ImagePart,
     LLMProvider,
@@ -499,15 +500,23 @@ class LLMRouter:
             purpose, "analyze_image", frozenset({Capability.VISION}), task_id, fn, lambda r: r.usage
         )
 
-    async def embed(self, texts: list[str], *, task_id: str | None = None) -> tuple[list[list[float]], str]:
+    async def embed(
+        self, texts: list[str], *, task_id: str | None = None, input_type: EmbedInputType | None = None
+    ) -> tuple[list[list[float]], str]:
         """Embed texts. Returns ``(vectors, model_id)``.
+
+        ``input_type`` (``"query"`` | ``"document"``) is forwarded to providers with asymmetric
+        retrieval embeddings (Gemini, Cohere); others ignore it.
 
         Embedding spaces differ per model: store the returned model id with the index and
         re-embed when it changes (a fallback may pick a different model).
         """
 
         async def fn(provider: LLMProvider, info: ModelInfo, _: _AttemptState) -> tuple[list[list[float]], str]:
-            vectors = await provider.embed(info.id, texts)
+            if input_type is None:  # keep the plain call so adapters without the kwarg still work
+                vectors = await provider.embed(info.id, texts)
+            else:
+                vectors = await provider.embed(info.id, texts, input_type=input_type)
             if len(vectors) != len(texts):
                 raise InvalidModelOutput(
                     f"{provider.name}/{info.id}: got {len(vectors)} vectors for {len(texts)} texts"

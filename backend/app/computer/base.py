@@ -9,9 +9,13 @@ selectors (accessibility role/name, DOM) and falls back to coordinates.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, Field
+
+if TYPE_CHECKING:
+    from app.computer.browser.session import BrowserSession
+    from app.computer.desktop.session import DesktopSession
 
 
 class BBox(BaseModel):
@@ -113,9 +117,45 @@ class ComputerSession(ABC):
         from_xy: tuple[float, float] | None = None,
         to_xy: tuple[float, float] | None = None,
     ) -> None:
-        from app.core.errors import CapabilityUnsupported
+        from app.core.errors import ComputerCapabilityUnsupported
 
-        raise CapabilityUnsupported(f"{self.kind} session does not support drag")
+        raise ComputerCapabilityUnsupported(f"{self.kind} session does not support drag")
 
     async def health(self) -> tuple[bool, str]:
         return True, "ok"
+
+
+@runtime_checkable
+class ComputerManagerProtocol(Protocol):
+    """What the rest of the app uses from the process-wide computer manager.
+
+    ``app.computer.manager.ComputerManager`` is the production implementation. The runtime
+    (``TaskManager``), the composition root and the system API are typed against this
+    protocol so tests can pass lightweight fakes and callers don't depend on the concrete class.
+    """
+
+    async def browser(self, task_id: str | None) -> BrowserSession:
+        """The task's browser session, started (or restarted after a crash) on demand."""
+        ...
+
+    def get_browser(self, task_id: str | None) -> BrowserSession | None:
+        """The task's existing browser session without starting one."""
+        ...
+
+    def desktop(self) -> DesktopSession | None:
+        """The shared desktop session, or None when the host supports no desktop capability."""
+        ...
+
+    def latest_screenshot(self, task_id: str | None) -> Screenshot | None: ...
+
+    async def release(self, task_id: str | None) -> None:
+        """Close and forget the task's browser session (no-op if none)."""
+        ...
+
+    async def probe_browser(self, *, force: bool = False) -> tuple[bool, str]: ...
+
+    def status(self) -> dict[str, dict[str, Any]]:
+        """Cheap synchronous availability report (``/api/system/status``)."""
+        ...
+
+    async def shutdown(self) -> None: ...

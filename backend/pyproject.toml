@@ -24,6 +24,12 @@ dependencies = [
 perception = ["mss>=9.0", "rapidocr-onnxruntime>=1.3"]
 qdrant = ["qdrant-client>=1.11"]
 mcp = ["mcp>=1.0"]
+# Optional tracing export (AURA_OTEL_ENABLED=true). Without it, tracing is a no-op.
+otel = [
+  "opentelemetry-sdk>=1.30",
+  "opentelemetry-exporter-otlp-proto-http>=1.30",
+  "opentelemetry-instrumentation-fastapi>=0.51b0",
+]
 dev = ["pytest>=8.3", "pytest-asyncio>=0.24", "respx>=0.21", "ruff>=0.6", "mypy>=1.11", "types-PyYAML"]
 
 [build-system]

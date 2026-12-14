@@ -31,5 +31,10 @@ validation:
       step: 0
     - type: exit_code_zero
       step: 0
+  # A minimal pytest project is created in the scratch directory; the old sample ("." = the empty
+  # scratch directory itself) had no test suite, so the skill could never pass validation.
+  setup_files:
+    sample_project/pytest.ini: "[pytest]\n"
+    sample_project/test_sample.py: "def test_addition():\n    assert 1 + 1 == 2\n"
   sample_inputs:
-    path: "."
+    path: sample_project

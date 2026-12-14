@@ -71,10 +71,10 @@ class SkillService:
 
         async def check_file(path: str, contains: str | None) -> bool:
             p = self.path_guard.resolve(path)
+            if contains is None:
+                return p.exists()  # "file_exists" also accepts directories (e.g. a created folder)
             if not p.is_file():
                 return False
-            if contains is None:
-                return True
             try:
                 return contains in p.read_text(errors="replace")[:2_000_000]
             except OSError:
@@ -87,6 +87,23 @@ class SkillService:
             self.store, skill_id, self.runner(None), scratch_dir=".aura_skill_validation", inputs=inputs
         )
         return record
+
+    async def validate_builtins(self, *, only_unvalidated: bool = True) -> dict[str, SkillRecord]:
+        """Run the real validation procedure for every (latest) builtin skill.
+
+        Uses each skill's ``validation.sample_inputs`` and ``setup_files`` in a fresh scratch
+        directory, through the ActionExecutor (policy, approvals and audit apply). Steps that need
+        approval wait for a human like any other action. Returns ``{name: record}``.
+        """
+        out: dict[str, SkillRecord] = {}
+        for rec in await self.store.list(latest_only=True):
+            if rec.source != "builtin" or (only_unvalidated and rec.status == "validated"):
+                continue
+            try:
+                out[rec.name] = await self.validate(rec.id)
+            except Exception:  # one broken skill must not stop the others
+                log.warning("skill.builtin_validation_error", name=rec.name, exc_info=True)
+        return out
 
     async def propose_from_task(self, task_id: str, name: str | None = None) -> SkillRecord:
         task = await self.repo.get(task_id)

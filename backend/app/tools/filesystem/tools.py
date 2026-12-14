@@ -511,11 +511,18 @@ class FsWriteInput(BaseModel):
     create_parents: bool = Field(True, description="Create missing parent directories.")
 
 
+def _size_and_lines(path: Path) -> tuple[int, int]:
+    data = path.read_bytes()
+    return len(data), data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+
+
 class FsWriteOutput(ToolOutput):
     path: str
     bytes_written: int
     sha256: str = Field(description="Expected sha256 of the whole file after the write.")
     created: bool
+    file_bytes: int | None = Field(default=None, description="Size of the whole file after the write.")
+    file_lines: int | None = Field(default=None, description="Line count of the whole file after the write.")
 
 
 class FsWrite(Tool):
@@ -551,12 +558,19 @@ class FsWrite(Tool):
         rel = _rel(ctx, path)
         expected = await asyncio.to_thread(_write_file, path, data, args.mode, existed, rel)
         verb = {"overwrite": "Wrote", "append": "Appended", "create_only": "Created"}[args.mode]
+        file_bytes, file_lines = await asyncio.to_thread(_size_and_lines, path)
+        summary = f"{verb} {len(data)} bytes to {rel}"
+        if args.mode == "append" and existed:
+            # Make it explicit that earlier content was kept (verifiers otherwise misread appends as overwrites).
+            summary += f"; existing content kept, file is now {file_bytes} bytes / {file_lines} lines"
         return FsWriteOutput(
-            summary=f"{verb} {len(data)} bytes to {rel}",
+            summary=summary,
             path=rel,
             bytes_written=len(data),
             sha256=expected,
             created=not existed,
+            file_bytes=file_bytes,
+            file_lines=file_lines,
         )
 
     async def verify(self, args: Any, output: ToolOutput, ctx: ToolContext) -> Verification:

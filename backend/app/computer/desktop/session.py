@@ -6,7 +6,7 @@
   so a warning is attached to every macOS observation.
 * Input (click/type/keys/scroll/drag): **only** on Linux X11 with ``DISPLAY``
   set and ``xdotool`` installed. Other hosts do not advertise these
-  capabilities and the methods raise ``CapabilityUnsupported``.
+  capabilities and the methods raise ``ComputerCapabilityUnsupported``.
 * Active window: ``xdotool getactivewindow getwindowname`` (Linux) or the
   frontmost application name via ``osascript`` (macOS, read-only).
 
@@ -29,7 +29,12 @@ from typing import Literal
 from PIL import Image
 
 from app.computer.base import ComputerSession, Observation, Screenshot
-from app.core.errors import BackendUnavailable, CapabilityUnsupported, ElementNotFound, ValidationFailure
+from app.core.errors import (
+    BackendUnavailable,
+    ComputerCapabilityUnsupported,
+    ElementNotFound,
+    ValidationFailure,
+)
 from app.perception.screenshots import decode_png, downscale, encode_png
 
 INPUT_CAPS = frozenset({"click", "type", "keys", "scroll", "drag"})
@@ -164,7 +169,7 @@ class DesktopSession(ComputerSession):
 
     def _require(self, cap: str) -> None:
         if cap not in self.capabilities:
-            raise CapabilityUnsupported(
+            raise ComputerCapabilityUnsupported(
                 f"desktop '{cap}' is not available on this host", details={"detail": self.detail}
             )
 

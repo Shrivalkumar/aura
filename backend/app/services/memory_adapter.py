@@ -9,6 +9,7 @@ from app.memory.episodic.recorder import extract_preferences, record_task_outcom
 from app.memory.store import MemoryStore
 from app.memory.working.memory import WorkingMemory
 from app.observability.logging import get_logger
+from app.security.injection import wrap_untrusted
 
 log = get_logger(__name__)
 
@@ -63,7 +64,8 @@ class MemoryService:
             try:
                 hint = await self.skills.planning_hint(objective)
                 if hint:
-                    parts.append(hint)
+                    # Skill text can originate from demonstrations/proposals: present it as data.
+                    parts.append(wrap_untrusted(hint, source="skills"))
             except Exception:
                 log.warning("skill_matching_failed", exc_info=True)
         return "\n\n".join(parts)

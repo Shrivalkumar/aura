@@ -33,10 +33,6 @@ from app.security.permissions import Permission
 from app.security.sandbox import CommandPolicy, CommandRule, scrubbed_env
 from app.tools.base import ToolContext
 
-# (binary, subcommand) pairs that always need network egress. They are refused
-# unless ``settings.allow_network_for_commands`` is enabled.
-NETWORK_SUBCOMMANDS: frozenset[tuple[str, str]] = frozenset({("pip", "install"), ("npm", "install"), ("npm", "ci")})
-
 # Interpreters whose short options can be clustered (``python3 -Bc code``).
 _CLUSTERING_INTERPRETERS = frozenset({"python", "python3", "node"})
 
@@ -95,7 +91,7 @@ def escalate_for_rule(
     )
     if arbitrary and not get_tool_settings(ctx).sandboxed:
         perms.add(Permission.SENSITIVE)
-    if rule.network:
+    if rule.network or (argv is not None and rule.needs_network(argv)):
         perms.add(Permission.EXTERNAL)
     return frozenset(perms)
 
@@ -189,15 +185,11 @@ def prepare_command(
     """Parse + policy-check + path-check a command. Raises CommandNotAllowed / PathOutsideSandbox."""
     policy = get_policy(ctx)
     argv = policy.parse(command)
-    rule = policy.check(argv)
+    rule = policy.check(argv)  # also refuses networked commands unless allow_network is enabled
     _check_clustered_short_flags(argv, rule)
     for arg in argv[1:]:
         if arg.startswith(EXTRA_DENIED_ARG_PREFIXES.get(argv[0], ())):
             raise CommandNotAllowed(f"argument not allowed for {argv[0]}: {arg}")
-    if len(argv) > 1 and (argv[0], argv[1]) in NETWORK_SUBCOMMANDS and not policy.allow_network:
-        raise CommandNotAllowed(
-            f"'{argv[0]} {argv[1]}' needs network access, which is disabled (allow_network_for_commands=false)"
-        )
     validate_argv_paths(argv, ctx, cwd if cwd is not None else ctx.path_guard.default_root)
     return argv, rule
 
@@ -212,30 +204,128 @@ def _workspace_root_for(ctx: ToolContext, path: Path) -> Path:
     return ctx.path_guard.default_root
 
 
+# Config overrides applied to every git invocation (as GIT_CONFIG_KEY_n/VALUE_n,
+# i.e. the "command" scope, which outranks repository-local config).
+GIT_CONFIG_OVERRIDES: dict[str, str] = {
+    "core.fsmonitor": "false",
+    "core.hooksPath": os.devnull,
+    "core.pager": "cat",
+    "core.editor": "true",
+    "sequence.editor": "true",
+    "core.askPass": "",
+    "core.sshCommand": "false",
+    "core.gitProxy": "",
+    "core.attributesFile": os.devnull,
+    "diff.external": "",
+    "protocol.ext.allow": "never",
+    "credential.helper": "",
+    "commit.gpgSign": "false",
+    "tag.gpgSign": "false",
+}
+
+
 def git_env(ctx: ToolContext, cwd: Path) -> dict[str, str]:
     """Environment overrides that neutralize repo-config code execution vectors."""
     root = _workspace_root_for(ctx, cwd)
-    overrides = {
-        "core.fsmonitor": "false",
-        "core.hooksPath": os.devnull,
-        "core.pager": "cat",
-        "diff.external": "",
-        "core.sshCommand": "false",
-        "protocol.ext.allow": "never",
-        "credential.helper": "",
-        "commit.gpgSign": "false",
-    }
     env: dict[str, str] = {
         "GIT_CEILING_DIRECTORIES": str(root.parent),
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_PAGER": "cat",
+        "GIT_EDITOR": "true",
+        "GIT_SEQUENCE_EDITOR": "true",
+        "GIT_ASKPASS": "",
+        "SSH_ASKPASS": "",
+        "GIT_SSH_COMMAND": "false",
+        "GIT_EXTERNAL_DIFF": "",
         "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_CONFIG_COUNT": str(len(overrides)),
+        "GIT_ATTR_NOSYSTEM": "1",
+        "GIT_CONFIG_COUNT": str(len(GIT_CONFIG_OVERRIDES)),
     }
-    for i, (k, v) in enumerate(overrides.items()):
+    for i, (k, v) in enumerate(GIT_CONFIG_OVERRIDES.items()):
         env[f"GIT_CONFIG_KEY_{i}"] = k
         env[f"GIT_CONFIG_VALUE_{i}"] = v
     return env
+
+
+# Repository-controlled config (local/worktree scope, including files it pulls in
+# via include.path) is attacker-writable: a cloned or downloaded project can ship
+# a .git/config. Keys that make git spawn a program are refused outright, because
+# drivers such as ``filter.<name>.clean`` are named by the repo and cannot be
+# neutralized with a fixed set of overrides.
+_GIT_DANGEROUS_SECTIONS = frozenset({"alias", "pager", "include", "includeif"})
+_GIT_DANGEROUS_LAST = frozenset(
+    {
+        "clean",
+        "smudge",
+        "process",
+        "textconv",
+        "command",
+        "cmd",
+        "driver",
+        "program",
+        "helper",
+        "editor",
+        "pager",
+        "external",
+        "fsmonitor",
+        "sshcommand",
+        "askpass",
+        "hookspath",
+        "gitproxy",
+        "uploadpack",
+        "receivepack",
+        "packobjectshook",
+        "alternaterefscommand",
+        "attributesfile",
+        "templatedir",
+        "browser",
+    }
+)
+_GIT_REPO_SCOPES = frozenset({"local", "worktree"})
+
+
+def dangerous_git_config_keys(listing: str) -> list[str]:
+    """Return repo-scoped keys from ``git config --list --show-scope -z`` output that can run programs."""
+    tokens = listing.split("\0")
+    found: list[str] = []
+    for scope, entry in zip(tokens[0::2], tokens[1::2], strict=False):
+        if scope not in _GIT_REPO_SCOPES:
+            continue
+        key, _, value = entry.partition("\n")
+        parts = key.lower().split(".")
+        section, last = parts[0], parts[-1]
+        dangerous = (
+            section in _GIT_DANGEROUS_SECTIONS
+            or last in _GIT_DANGEROUS_LAST
+            or (section == "submodule" and last == "update" and value.lstrip().startswith("!"))
+        )
+        if dangerous:
+            found.append(key)
+    return found
+
+
+async def git_config_preflight(ctx: ToolContext, cwd: Path) -> None:
+    """Refuse to run git when the repository's own config defines program-spawning keys."""
+    env = {**scrubbed_env(), **git_env(ctx, cwd)}
+    res = await _exec(
+        ["git", "config", "--list", "--show-scope", "-z"],
+        cwd=cwd,
+        env=env,
+        timeout=15.0,
+        max_bytes=262_144,
+    )
+    if res.exit_code != 0 or res.stdout_truncated:
+        raise CommandNotAllowed(
+            "could not verify the repository's git config; refusing to run git",
+            details={"cwd": ctx.path_guard.relative(cwd), "stderr": res.stderr[-500:]},
+        )
+    bad = dangerous_git_config_keys(res.stdout)
+    if bad:
+        raise CommandNotAllowed(
+            "the repository's git config defines keys that can execute programs "
+            f"({', '.join(sorted(set(bad))[:10])}); refusing to run git. Remove them from .git/config first.",
+            details={"cwd": ctx.path_guard.relative(cwd), "keys": sorted(set(bad))},
+        )
 
 
 async def ensure_git_repo_inside_workspace(ctx: ToolContext, cwd: Path) -> Path:
@@ -408,8 +498,11 @@ async def run_command(
         env.update(git_env(ctx, cwd_path))
         if len(parsed) < 2 or parsed[1] != "init":
             await ensure_git_repo_inside_workspace(ctx, cwd_path)
+        await git_config_preflight(ctx, cwd_path)
     if extra_env:
         env.update({str(k): str(v) for k, v in extra_env.items()})
+    if parsed[0] == "git":
+        env.update(git_env(ctx, cwd_path))  # callers' extra_env may never weaken git hardening
     return await _exec(
         parsed,
         cwd=cwd_path,

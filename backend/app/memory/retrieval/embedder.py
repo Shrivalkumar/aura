@@ -16,7 +16,11 @@ import numpy.typing as npt
 @runtime_checkable
 class Embedder(Protocol):
     async def embed(self, texts: list[str]) -> tuple[list[list[float]], str]:
-        """Return one vector per input text and the embedding model id."""
+        """Return one vector per input text and the embedding model id.
+
+        Embedders MAY also accept a keyword ``input_type`` ("query" | "document");
+        MemoryStore passes it only when the embedder's signature supports it.
+        """
         ...
 
 

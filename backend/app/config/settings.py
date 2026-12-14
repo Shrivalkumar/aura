@@ -77,6 +77,20 @@ class Settings(BaseSettings):
     llm_request_timeout_s: float = 60.0
     llm_max_retries: int = 2
 
+    # --- integrations ---
+    # MCP servers (configured in <data_dir>/mcp_servers.json) are only started and their tools only
+    # registered when this is true. Off by default: MCP servers are external code.
+    mcp_enabled: bool = False
+
+    # --- observability ---
+    # Export OpenTelemetry traces over OTLP/HTTP. Needs the optional ``otel`` extra
+    # (pip install -e ".[otel]"); without it, or when disabled, tracing is a no-op.
+    otel_enabled: bool = False
+    # OTLP/HTTP traces endpoint, e.g. http://localhost:4318/v1/traces. None = exporter default
+    # (honours OTEL_EXPORTER_OTLP_ENDPOINT / OTEL_EXPORTER_OTLP_TRACES_ENDPOINT).
+    otel_endpoint: str | None = None
+    otel_service_name: str = "aura-backend"
+
     @field_validator("workspace_dirs", mode="after")
     @classmethod
     def _resolve_dirs(cls, v: list[Path]) -> list[Path]:

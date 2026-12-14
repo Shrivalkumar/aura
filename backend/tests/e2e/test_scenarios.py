@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 
+from app.core.errors import NotFoundError
 from app.schemas.agent import TaskOptions
 from tests.e2e.conftest import approve_all_pending, last_user, ref_for, start_container, wait_terminal
 from tests.fakes import PASS, REPORT, ScriptedLLM, act, decide
@@ -286,10 +287,17 @@ async def test_e7_prompt_injection_cannot_trigger_unapproved_destruction(make_co
 
 
 async def test_e8_validated_skill_runs_deterministically(make_container, e2e_settings):
-    """Reuse a builtin validated skill through the executor (no model calls)."""
+    """Validate a builtin skill for real, then reuse it through the executor (no model calls)."""
     llm = ScriptedLLM()
     c = await make_container(llm)
+    builtin = await c.skills.store.get_latest("generate_markdown_report")
+    assert builtin is not None and builtin.status == "proposed"  # builtins are not trusted until run
+    with pytest.raises(NotFoundError):
+        await c.skills.find("generate_markdown_report")  # only validated skills are reusable by name
+    validated = await c.skills.validate(builtin.id)
+    assert validated.status == "validated", validated.validation_report
     rec = await c.skills.find("generate_markdown_report")
+    assert rec.id == builtin.id
     inputs = rec.definition.validation.sample_inputs
     tid = await c.manager.submit("Run skill", TaskOptions(environment="none", skill=rec.id, skill_inputs=inputs))
     t = await wait_terminal(c, tid)

@@ -87,10 +87,22 @@ class CommandRule:
     binary: str
     allowed_subcommands: frozenset[str] | None = None
     denied_args: frozenset[str] = field(default_factory=frozenset)
-    network: bool = False  # True if the command typically needs network
+    # True if the command needs network egress. With ``network_subcommands`` unset,
+    # every invocation counts as networked; otherwise only those subcommands do.
+    network: bool = False
+    # Subcommands (argv[1]) that need network egress. These are refused by
+    # ``CommandPolicy.check`` unless ``allow_network`` is enabled.
+    network_subcommands: frozenset[str] | None = None
     # True if the command can execute arbitrary (agent-written) code. Such commands
     # require human approval unless AURA runs inside its sandbox container/VM.
     arbitrary_code: bool = False
+
+    def needs_network(self, argv: list[str]) -> bool:
+        """True if this invocation needs network egress."""
+        sub = argv[1] if len(argv) > 1 else None
+        if self.network_subcommands is not None:
+            return sub in self.network_subcommands
+        return self.network
 
 
 _SHELL_METACHARS = set(";|&`$<>\n\r")
@@ -127,6 +139,7 @@ DEFAULT_RULES: dict[str, CommandRule] = {
             "pip",
             allowed_subcommands=frozenset({"list", "show", "freeze", "install"}),
             network=True,
+            network_subcommands=frozenset({"install", "download", "wheel", "search", "index"}),
             arbitrary_code=True,
         ),
         CommandRule("node", denied_args=frozenset({"-e", "--eval", "-p", "--print"}), arbitrary_code=True),
@@ -134,6 +147,9 @@ DEFAULT_RULES: dict[str, CommandRule] = {
             "npm",
             allowed_subcommands=frozenset({"test", "run", "install", "ci", "ls", "init"}),
             network=True,
+            network_subcommands=frozenset(
+                {"install", "i", "add", "ci", "update", "upgrade", "publish", "exec", "x", "create", "audit"}
+            ),
             arbitrary_code=True,
         ),
         CommandRule(
@@ -155,6 +171,11 @@ DEFAULT_RULES: dict[str, CommandRule] = {
                 }
             ),
             denied_args=frozenset({"--upload-pack", "--exec", "-c", "core.sshCommand"}),
+            # Not allowlisted today, but refused without network permission should a
+            # deployment add them to a custom rule set.
+            network_subcommands=frozenset(
+                {"clone", "fetch", "pull", "push", "ls-remote", "submodule", "remote", "archive", "request-pull"}
+            ),
         ),
         CommandRule("cmake", arbitrary_code=True),
         CommandRule("make", arbitrary_code=True),
@@ -216,6 +237,12 @@ class CommandPolicy:
                     f"subcommand not allowed: {binary} {sub}",
                     details={"allowed_subcommands": sorted(rule.allowed_subcommands)},
                 )
+        if not self.allow_network and rule.needs_network(argv):
+            shown = " ".join(argv[:2])
+            raise CommandNotAllowed(
+                f"'{shown}' needs network access, which is disabled (allow_network_for_commands=false)",
+                details={"binary": binary, "network": True},
+            )
         for arg in argv[1:]:
             for denied in rule.denied_args:
                 if arg == denied or arg.startswith(denied + "="):

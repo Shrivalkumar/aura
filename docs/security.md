@@ -39,7 +39,17 @@ Every action produces these audit events: `action.requested`, `policy.decision` 
 - **Network:** commands get no network-specific isolation on a bare host. In Compose, the agent container can be attached to an egress-restricted network (see `deployment/`).
 - **Desktop control** on the host (`xdotool`) operates the real display. Use it only inside the sandbox's virtual X display.
 
+## Command, git, MCP and memory hardening (2026-12-14 review)
+- **Argv path checks cover short-option clusters (SEC-1, critical, fixed).** `sort -uo/outside/file` and `sort -mo.git/config` used to bypass the workspace and `.git` checks, because only `arg[2:]` was examined. Every suffix of a short-option cluster is now checked. Regression tests: `tests/security/test_review_argv.py`.
+- **Network rules are enforced in `CommandPolicy.check()`.** Rules declare `network=True` or `network_subcommands` (`pip install`, `npm install`, `git clone/fetch/pull/push`, …). With `allow_network_for_commands=false`, these are refused. Networked calls also add the EXTERNAL permission.
+- **Git refuses repos with config that can run programs.** Before every git call, the repo-local and worktree config (with includes followed) is scanned. Git is refused if any filter, diff textconv or command, fsmonitor, pager, editor, sshCommand, askPass, hooksPath, `!` alias, include, or submodule `update=!` is present. On top of that, every invocation forces safe values via `GIT_CONFIG_*` environment overrides, which take precedence over repo config. Hooks are disabled.
+- **MCP:** all result and error text from MCP servers is wrapped with `wrap_untrusted()` and size-bounded, with truncation inside the wrapper. Server annotations can only *raise* permissions: `destructiveHint` means SENSITIVE. Missing annotations or `readOnlyHint` never waive approval. Every MCP tool needs approval unless the operator lists it in `trusted_tools`. MCP is off unless `AURA_MCP_ENABLED=true`.
+- **Memory and skills in prompts:** working-memory sections derived from tool output (observations, step results, app state) are wrapped as untrusted. Retrieved episodic and semantic memories, and skill planning hints, are wrapped too.
+- **Builtin skills are not trusted on install.** They start `proposed` and become `validated` only after their validation procedure actually runs and passes.
+
 ## Residual risks
+- The git config scan happens immediately before git runs. A process *outside* AURA that edits `.git/config` in between could race it. AURA's own tools cannot write inside `.git`.
+- `cargo` and `go` builds may download dependencies. They're marked arbitrary-code (approval needed outside the sandbox) but not "network".
 1. Injection detection is heuristic. A sufficiently subtle injection can still steer the model into *permitted* (non-sensitive) actions, such as writing junk files in the workspace or navigating to sites.
 2. SENSITIVE classification of browser clicks is heuristic. An unlabeled icon button that submits a payment may not be recognized. Mitigation: keep EXTERNAL off for untrusted sites and use domain allowlists (`AURA_BROWSER_ALLOWED_DOMAINS`).
 3. Allowlisted build tools (make, cmake, npm) execute project-defined code by nature.

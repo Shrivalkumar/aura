@@ -188,7 +188,7 @@ def test_command_policy_rejects_clustered_flags(argv):
 
 
 def test_compilers_and_pip_install_are_arbitrary_code():
-    pol = CommandPolicy()
+    pol = CommandPolicy(allow_network=True)  # pip install needs network; refused otherwise
     assert pol.check(["g++", "main.cpp"]).arbitrary_code
     assert pol.check(["pip", "install", "x"]).arbitrary_code
     assert pol.check(["python3", "-u", "script.py"]).arbitrary_code  # -u alone is fine

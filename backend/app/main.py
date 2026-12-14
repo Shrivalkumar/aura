@@ -18,6 +18,7 @@ from app.api.deps import require_auth
 from app.config.settings import BACKEND_ROOT, Settings, get_settings
 from app.core.errors import AuraError
 from app.observability.logging import configure_logging, get_logger
+from app.observability.tracing import configure_tracing, instrument_app, shutdown_tracing
 from app.services.container import build_container
 
 log = get_logger(__name__)
@@ -38,6 +39,7 @@ def run_migrations(database_url: str) -> None:
 def create_app(settings: Settings | None = None, *, migrate: bool = True) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level, settings.log_json)
+    tracing = configure_tracing(settings)  # no-op unless AURA_OTEL_ENABLED and the "otel" extra is installed
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -62,6 +64,8 @@ def create_app(settings: Settings | None = None, *, migrate: bool = True) -> Fas
             yield
         finally:
             await container.shutdown()
+            if tracing:
+                shutdown_tracing()
             log.info("aura_stopped")
 
     app = FastAPI(
@@ -113,6 +117,8 @@ def create_app(settings: Settings | None = None, *, migrate: bool = True) -> Fas
     for r in (system.router, tasks.router, safety.router, llm.router, memory.router):
         app.include_router(r, prefix="/api", dependencies=deps)
     app.include_router(system.ws_router)
+    if tracing:
+        instrument_app(app)
     return app
 
 

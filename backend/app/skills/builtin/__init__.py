@@ -41,5 +41,8 @@ def load_builtin_skills(*, strict: bool = True, directory: Path | None = None) -
 
 
 async def install_builtin_skills(store: SkillStore) -> list[SkillRecord]:
-    """Upsert every builtin that parses as status "validated", source "builtin" (unchanged ones are kept)."""
+    """Upsert every builtin that parses as status "proposed", source "builtin" (unchanged ones are kept).
+
+    Builtins become "validated" only after passing the real validation run (``validate_skill``).
+    """
     return [await store.upsert_builtin(defn) for defn in load_builtin_skills(strict=False)]

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.agent.delegation.roles import ROLES, tools_for_role
 from app.agent.planner.planner import Planner
@@ -13,7 +13,11 @@ from app.agent.runtime.loop import PauseGate, TaskRunner
 from app.agent.state.repository import TaskRepository
 from app.core.errors import ConflictError, EmergencyStopActive
 from app.observability.logging import get_logger
+from app.observability.tracing import span
 from app.schemas.agent import TERMINAL_STATUSES, Subtask, TaskOptions, TaskResult, TaskStatus
+
+if TYPE_CHECKING:
+    from app.computer.base import ComputerManagerProtocol
 
 log = get_logger(__name__)
 
@@ -28,7 +32,7 @@ class TaskManager:
         killswitch: Any,
         settings: Any,
         registry: Any,
-        computer: Any = None,
+        computer: ComputerManagerProtocol | None = None,
         max_concurrent: int = 4,
     ) -> None:
         self.repo = repo
@@ -69,7 +73,7 @@ class TaskManager:
             runner = self.runner_factory(task_id=task_id, gate=gate, role=role, child_runner=self.run_child)
             self._runners[task_id] = runner
             try:
-                return await asyncio.wait_for(runner.run(), timeout=self.settings.task_timeout_s)
+                return await self._traced_run(runner, task_id, role)
             except TimeoutError:
                 await self._safe_fail(task_id, "task_timeout", f"task exceeded {self.settings.task_timeout_s:.0f}s")
             except asyncio.CancelledError:
@@ -88,6 +92,13 @@ class TaskManager:
                     except Exception:
                         log.warning("release_session_failed", task_id=task_id, exc_info=True)
         return None
+
+    async def _traced_run(self, runner: TaskRunner, task_id: str, role: str) -> TaskResult:
+        """Run a task under the wall-clock timeout, inside an ``aura.task.run`` span (no-op without OTel)."""
+        with span("aura.task.run", {"aura.task_id": task_id, "aura.agent_role": role}) as sp:
+            result = await asyncio.wait_for(runner.run(), timeout=self.settings.task_timeout_s)
+            sp.set("aura.task.success", bool(getattr(result, "success", False)))
+            return result
 
     async def run_child(self, parent_id: str, subtask: Subtask, role: str) -> TaskResult:
         parent = await self.repo.get(parent_id)
@@ -121,7 +132,7 @@ class TaskManager:
         """Children don't take a concurrency slot (the parent holds one) to avoid deadlock."""
         runner = self.runner_factory(task_id=task_id, gate=gate, role=role, child_runner=None)
         try:
-            return await asyncio.wait_for(runner.run(), timeout=self.settings.task_timeout_s)
+            return await self._traced_run(runner, task_id, role)
         except TimeoutError:
             await self._safe_fail(task_id, "task_timeout", "child task timed out")
         except asyncio.CancelledError:

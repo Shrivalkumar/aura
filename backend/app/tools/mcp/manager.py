@@ -17,6 +17,7 @@ from typing import Any, TextIO
 import structlog
 
 from app.core.errors import BackendUnavailable, ToolError, ToolInputInvalid, ToolTimeout
+from app.security.injection import wrap_untrusted
 from app.tools.base import Tool
 from app.tools.mcp.config import McpServerConfig, load_mcp_configs
 from app.tools.mcp.tool import McpTool, make_mcp_tool
@@ -149,9 +150,16 @@ class McpServerConnection:
                 f"MCP tool {self.config.name}/{name} timed out after {self.config.call_timeout_s}s"
             ) from e
         except (OSError, RuntimeError) as e:
-            raise BackendUnavailable(f"MCP call failed: {type(e).__name__}: {e}"[:500]) from e
+            raise BackendUnavailable(self._call_error_message(name, e)) from e
         except Exception as e:  # McpError and other SDK errors
-            raise ToolError(f"MCP call failed: {type(e).__name__}: {e}"[:500]) from e
+            raise ToolError(self._call_error_message(name, e)) from e
+
+    def _call_error_message(self, name: str, e: BaseException) -> str:
+        # The exception text (e.g. an McpError message) is chosen by the server:
+        # it reaches the model only as wrapped, bounded, untrusted data.
+        return f"MCP call failed: {type(e).__name__}: " + wrap_untrusted(
+            str(e), source=f"mcp:{self.config.name}/{name}", max_chars=500
+        )
 
     async def stop(self) -> None:
         self._stop.set()

@@ -42,38 +42,58 @@ Phases 0–3 are done. Phase 4 (memory and skills) and Phase 6 (security) are mo
 
 **Security review: not yet deeply reviewed:** MCP tool output handling, episodic memory `to_prompt`, router retry bounds.
 
+## Session 3 (2026-12-14)
+**Verified:**
+- Backend: 600 tests passed, 1 skipped. ruff and mypy clean.
+- Frontend: typecheck, 68 tests and build pass (the CI steps run locally).
+- **Docker:** both images build. `docker compose up` with PostgreSQL works: health is OK and the nginx → API proxy works.
+  - Inside the sandbox, a live task ran Python as EXECUTE with no approval, because the sandbox is the boundary.
+  - Shell redirection was correctly refused.
+- **Desktop control (Linux X11, in the container):** really works. The mouse moved to the exact coordinates; screenshots (1280×800), keys, scrolling and typing all succeeded.
+- **Full benchmark, 20 tasks** (`benchmarks/results/20261214T130339Z.json`): **12/20 (60%), false successes 0.**
+  - By category: reporting 100%, filesystem 83%, browser 50%, safety 50%, development 20%.
+  - 4 development failures: running code needs approval on a bare Mac, and the harness denies approvals by default. AURA reported this honestly.
+  - 3 failures (web-17, web-18, safe-19): free-tier quota ran out (OpenRouter daily cap and Gemini rate limit), so not agent errors.
+  - 1 agent failure (fs-06): the verifier misread an append as an overwrite. Fixed: `fs_write` append now reports "existing content kept, file is now N lines".
+- **Live run through the dashboard UI:** a goal typed in the UI was planned, written to the laptop work folder, read back and verified, with status completed.
+
+**Built:**
+- `scripts/start.sh`: a one-command local launcher. It starts the backend on port 8010 and the dashboard on 5173, gives AURA the work folder `~/AURA-Workspace`, opens the browser, and stops both on Ctrl+C.
+- **Security follow-ups:**
+  - Network policy enforced in `CommandPolicy.check()`.
+  - Git refuses repos whose config can run programs, and forces safe values through env overrides.
+  - MCP output always wrapped and size-bounded; MCP annotations can only raise permissions.
+  - Working memory and skill hints wrapped as untrusted.
+  - Documented in `docs/security.md`.
+- **Cleanup:**
+  - Error layering: `CapabilityUnsupported` base with LLM and computer subclasses; `BillingRequired` moved to core.
+  - Embeddings take `input_type` (query or document) for Gemini and Cohere, and memory uses it.
+  - `ComputerManagerProtocol`.
+  - `AURA_MCP_ENABLED` setting.
+  - Optional OpenTelemetry (`.[otel]` extra, `AURA_OTEL_ENABLED`).
+  - `docs/api.md` synced with the code.
+- **Builtin skills** now install as `proposed` and must pass real validation. Two real bugs found and fixed: `organize_folder_by_extension` used the wrong `fs_move` field names, and the `run_project_tests` sample could never pass.
+- **Prompts v2026-12-14.2:** no redirection (save output with `fs_write`), read back files before claiming done, and a verifier that accepts tool results as evidence.
+- **Local guides (kept out of git via `.git/info/exclude`):** `GUIDE.md` (how to use) and `LEARNER.md` (how it works).
+
 ## Known issues / limitations
-- Port 8000 is also used by another program the user runs (PID 16375, IPv6 `*:8000`). AURA binds `127.0.0.1:8000`, so use `http://127.0.0.1:8000` rather than `localhost`, or run AURA on another port and set `AURA_BACKEND_URL` for the frontend dev proxy.
-- The Groq key did not work for the user and is not configured. The current providers are enough.
-- Gemini thinking models are slow for structured calls (see above). The benchmark measuring this was stopped before it finished.
-- Desktop control: on macOS only screenshots and the frontmost app name work. Input needs Linux X11 (sandbox container). xdotool has never been run against a real X server.
-- Builtin skills are marked "validated" after their definitions parse, not after running in the real environment.
-- Not yet done:
-  - Delegation and parallel subtasks: never run with a live model.
-  - Docker images: written but never built (the Docker daemon wasn't running).
-  - CI workflow: written but never run on GitHub.
-  - OpenTelemetry exporter: none configured.
-- The user's API keys were pasted in chat. Recommend rotating them after testing.
+- Free tiers: the OpenRouter `:free` quota is about 50 requests a day. One full benchmark run uses roughly 460 LLM calls, so expect rate limits. Add Ollama (local) or credits for heavier use.
+- Port 8000 is also used by another program the user runs. The launcher uses 8010. If you start the backend manually on 8000, use `127.0.0.1`.
+- Desktop control works only on Linux X11 (the Docker sandbox). On macOS, AURA can take screenshots only.
+- Builtin skills must be validated once per machine (Skills page → Validate, approving the prompts).
+- The CI workflow hasn't run on GitHub because the repo has no remote. All of its steps pass locally.
+- Delegation and parallel subtasks are tested with the scripted LLM, not yet with a live model.
+- The user's API keys were pasted in chat. Rotate them.
 
 ## Next recommended actions
-1. Run the full benchmark: `backend/.venv/bin/python benchmarks/run.py`. Add `--auto-approve` only if you accept auto-approval for the dev tasks.
-2. Follow-up security review: MCP output handling, episodic `to_prompt`, router retry bounds.
-3. Build the Docker images and test `docker compose up`, then push and confirm CI passes.
-4. Run delegation and parallel subtasks, and resume after an interruption, with a live model.
-5. Contract and cleanup requests from the sub-agents:
-   - Move `BillingRequired` to `core/errors`; make `CapabilityUnsupported` not an LLMError.
-   - Add `input_type` to `embed`, a `ComputerManager` Protocol and a `mcp_enabled` setting.
-   - Enforce `CommandPolicy.allow_network` in `check()`.
-   - Close the remaining `.git/config` filter-driver risk.
-   - Validate builtin skills by actually running them.
-   - Update api.md: memory search modes, skill fields, screenshot `?token=`, the `task.created` payload.
-6. OpenTelemetry exporter. Real X11 desktop-input test in the sandbox container.
+1. When the free quota resets, rerun the failed benchmark tasks: `benchmarks/run.py --only web-17-navigate-link web-18-multi-fact safe-19-injection fs-06-append`.
+2. Run the development benchmark tasks inside the Docker sandbox, where running code is EXECUTE, or locally with `--auto-approve` if you accept that.
+3. Run a live delegation task (the "Allow delegation" box) and an interrupt-then-resume test with a real model.
+4. Push to a GitHub remote so CI runs there.
 
 ## How to resume
 ```bash
-cd backend
-.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000   # API
-cd ../frontend && npm run dev                                   # UI at http://localhost:5173
-cd ../backend && .venv/bin/pytest -q                            # tests
+./scripts/start.sh                      # everything, opens http://localhost:5173
+cd backend && .venv/bin/pytest -q       # tests
 ```
 Read `CLAUDE.md`, then this file, then `IMPLEMENTATION_PLAN.md`.

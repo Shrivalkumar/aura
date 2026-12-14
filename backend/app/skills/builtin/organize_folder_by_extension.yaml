@@ -37,18 +37,24 @@ steps:
     description: Move each file into the extension subfolder
     for_each: files
     args:
-      src: "{{inputs.folder}}/{{item}}"
-      dst: "{{inputs.folder}}/{{inputs.extension}}/{{item}}"
+      source: "{{inputs.folder}}/{{item}}"
+      destination: "{{inputs.folder}}/{{inputs.extension}}/{{item}}"
 expected_outcomes:
   - "Listed files are inside {{inputs.folder}}/{{inputs.extension}}"
 required_permissions: [READ, WRITE]
 validation:
+  # Checks run after every execution, so they must hold for any inputs (no sample-specific names).
   checks:
     - type: step_succeeded
       step: 2
     - type: file_exists
       path: "{{inputs.folder}}/{{inputs.extension}}"
+  # The sample used to be ``files: []``: the move step never ran, so the skill could not validate.
+  setup_files:
+    organize_demo/a.txt: "alpha\n"
+    organize_demo/b.txt: "beta\n"
+    organize_demo/keep.md: "# not moved\n"
   sample_inputs:
     folder: organize_demo
     extension: txt
-    files: []
+    files: [a.txt, b.txt]

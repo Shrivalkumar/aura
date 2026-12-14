@@ -40,7 +40,9 @@ flowchart LR
 ```
 api → services → agent → {llm, tools, memory, skills, computer, perception, security} → {core, config, database, observability}
 ```
-Lower layers never import `api`, `services` or `agent`. Tools receive the computer manager through `ToolContext` (typed `Any`) to avoid import cycles.
+Lower layers never import `api`, `services` or `agent`. Tools receive the computer manager through `ToolContext` (typed `Any`) to avoid import cycles. The runtime (`TaskManager`) and the composition root are typed against `ComputerManagerProtocol` (`computer/base.py`), which `ComputerManager` implements; tests can pass any object with the same methods.
+
+**Errors** all live in `core/errors.py`, so every layer can raise and catch them without importing another layer. Layer-neutral bases have layer-specific subclasses: `CapabilityUnsupported` is the base, `LLMCapabilityUnsupported` (an `LLMError`, so the router falls back to the next model) is raised by `llm/`, and `ComputerCapabilityUnsupported` (a `ComputerError`) is raised by `computer/`. `BillingRequired` (HTTP 402) is an `LLMError` in core, re-exported from `app.llm.providers` for compatibility.
 
 ## Core loop (one task)
 
@@ -108,12 +110,13 @@ Plan subtasks can carry an `assigned_agent` role: research, coding, browser, dat
 | `tools/` | Typed, permission-annotated capabilities | `Tool`, `ToolSpec`, `ToolRegistry` |
 | `security/` | Permissions, policy, approvals, audit, sandbox, kill switch, injection defenses | `PolicyEngine`, `PathGuard`, `CommandPolicy` |
 | `memory/` | Working, episodic and semantic/preference memory with provenance and conflict handling | `MemoryStore`, `WorkingMemory` |
-| `skills/` | Reusable validated workflows; proposal from demonstrations; validation before trust | `SkillDefinition`, `SkillRunner` |
+| `skills/` | Reusable validated workflows; proposal from demonstrations; validation before trust (builtins included: they install as `proposed` and become `validated` only by passing a real run) | `SkillDefinition`, `SkillRunner`, `validate_skill` |
 | `agent/` | Planner, runtime loop, executor, recovery, delegation | `TaskRunner`, `TaskManager`, `ActionExecutor` |
 
 ## Persistence
 - **SQL** (SQLite in development, PostgreSQL in Compose and production): tasks, steps (the execution audit), checkpoints, approvals, audit log, LLM calls, memories, skills and screenshot metadata. The schema is managed by Alembic, and migrations run automatically on startup.
 - **Vectors:** embeddings are stored with each memory row and searched with numpy cosine similarity, which suits a single-user agent. Qdrant is an optional adapter, enabled when `AURA_QDRANT_URL` is set.
+- **Embedding input type:** `LLMRouter.embed(texts, input_type=...)` takes an optional `"query"` / `"document"` hint for asymmetric retrieval models. Cohere maps it to `search_query` / `search_document`. Gemini follows the model quirk `embed_task_mode`: `prefix` (gemini-embedding-2, which rejects `task_type`) prepends the documented task prefix, and `task_type` (gemini-embedding-001) calls the native `batchEmbedContents` route with `RETRIEVAL_QUERY` / `RETRIEVAL_DOCUMENT`. Other providers ignore it. `RouterEmbedder` (services) forwards it. The memory store does not pass it yet, so memory currently embeds with the provider default (no hint) for both writes and searches.
 - **Redis** is not required. The in-process `EventBus` handles live fan-out in a single process (ADR-0002).
 
 ## Observability
@@ -122,4 +125,7 @@ Plan subtasks can carry an `assigned_agent` role: research, coding, browser, dat
 - The audit log covers the full requested → decided → approved → result chain.
 - Every step is persisted with an optional screenshot and streamed over the WebSocket.
 - `/api/health` returns per-dependency checks.
-- OpenTelemetry: log fields follow semantic naming so an OTLP exporter can be added. No tracer is configured by default (see roadmap).
+- **OpenTelemetry (optional):** with `AURA_OTEL_ENABLED=true` and the `otel` extra installed (`pip install -e ".[otel]"`), `observability/tracing.py` sets up an SDK tracer provider with an OTLP/HTTP exporter (`AURA_OTEL_ENDPOINT`). FastAPI is instrumented (one server span per request; the WebSocket is excluded), and `TaskManager` wraps every task run, children included, in an `aura.task.run` span (`aura.task_id`, `aura.agent_role`, `aura.task.success`). Child task spans nest under their parent. Runtime code only uses the tiny `span()` helper, which is a no-op when tracing is disabled or the packages are missing, so nothing depends on OpenTelemetry at import time. Span attributes carry ids and outcomes only, never content or secrets.
+
+## Integrations
+- **MCP** tool servers are off by default. With `AURA_MCP_ENABLED=true`, the container builds the MCP manager, starts the servers in `<data_dir>/mcp_servers.json` at startup and registers their tools behind the same executor and policy as built-in tools. When it is false, no MCP code runs and no server process is started.

@@ -1,7 +1,9 @@
 # AURA HTTP & WebSocket API (v1 contract)
 
-Base path: `/api`. JSON everywhere. Timestamps are ISO-8601 UTC. If `AURA_API_TOKEN` is set,
-every request needs `Authorization: Bearer <token>`. The WebSocket takes `?token=<token>` instead.
+Base path: `/api`. JSON everywhere. Timestamps are ISO-8601 UTC with an offset. If `AURA_API_TOKEN` is set,
+every HTTP request (including `GET /api/screenshots/{id}`) needs `Authorization: Bearer <token>`.
+Only the WebSocket takes `?token=<token>` instead (browsers cannot set headers on a WebSocket); an
+invalid token closes it with code 4401. HTTP endpoints do **not** accept `?token=`.
 
 Errors: `{"error": {"code": "permission_denied", "message": "...", "details": {}}}`, sent with an appropriate HTTP status.
 
@@ -30,7 +32,9 @@ Task status values: `pending | planning | running | paused | waiting_approval | 
 
 ```ts
 TaskOptions = { environment?: "browser"|"desktop"|"none"  /* default "browser" */,
-                max_steps?: number, start_url?: string, delegate?: boolean, skill?: string, skill_inputs?: object }
+                max_steps?: number /* 1..500 */, start_url?: string, delegate?: boolean, parallel?: boolean,
+                skill?: string /* skill id */, skill_inputs?: object,
+                allowed_tools?: string[]|null /* set by delegation; null = all tools for the role */ }
 Task = { id, objective, status, parent_id: string|null, agent_role: string, options: TaskOptions,
          plan: Plan|null, result: TaskResult|null, error: ApiError|null,
          step_count: number, replan_count: number,
@@ -102,33 +106,94 @@ Route = { purpose: string, candidates: {provider, model}[] }
 
 ## Memory & skills
 `MemoryOut` and `MemoryIn` are defined in `backend/app/memory/base.py`. `kind` is one of `episodic | semantic | preference`.
-| GET | `/api/memory` | `?kind=&limit=100&include_superseded=false` | `MemoryOut[]` |
-| GET | `/api/memory/search` | `?q=&kind=&limit=10` | `{memory: MemoryOut, score, method}[]` |
-| POST | `/api/memory` | `MemoryIn` | `MemoryOut` |
+
+```ts
+MemoryIn  = { kind, content: string /* 1..8000 */, key?: string|null, data?: object, tags?: string[],
+              source?: string /* default "user" */, source_task_id?: string|null, confidence?: number /* 0..1 */ }
+MemoryOut = { id, kind, content, key: string|null, data: object, tags: string[], source: string,
+              source_task_id: string|null, confidence: number, superseded_by: string|null,
+              created_at, updated_at, access_count: number }
+SearchHit = { memory: MemoryOut, score: number /* 0..1, weighted by confidence and recency */,
+              method: "lexical"|"vector"|"hybrid" }
+```
+- `superseded_by`: `null` for an active memory. A preference with the same `key` supersedes the older
+  row, which then holds the newer row's id. When the newer row is deleted, the rows it had superseded
+  are **not** resurrected: their `superseded_by` becomes the marker string `"deleted"` (never a dangling id).
+  Only active rows (`superseded_by = null`) are listed by default and searched.
+- Search `method`: `lexical` (BM25 only), `vector` (embedding similarity only) or `hybrid` (found by both,
+  fused with reciprocal-rank fusion). Without an embedding provider every hit is `lexical`. Internally,
+  task-planning context also uses `method: "key"` for preferences included because they are keyed rather
+  than because they matched the query; `/api/memory/search` never returns `key`.
+
+| Method | Path | Body / Query | Response |
+|---|---|---|---|
+| GET | `/api/memory` | `?kind=&limit=100&include_superseded=false` (limit max 1000) | `MemoryOut[]` |
+| GET | `/api/memory/search` | `?q=&kind=&limit=10` (limit max 50) | `SearchHit[]` |
+| POST | `/api/memory` | `MemoryIn` | `MemoryOut` (201) |
 | DELETE | `/api/memory/{id}` | | 204 |
 
 ```ts
-Skill = { id, name, version, status: "proposed"|"validated"|"deprecated", source, success_count, failure_count,
-          last_validated_at: string|null, validation_report: object|null,
-          definition: { name, description, input_schema: object, preconditions: string[],
-                        steps: {tool: string, args: object, description: string}[],
-                        expected_outcomes: string[], required_permissions: string[], validation: object } }
+Skill = { id, name, version: number, status: "proposed"|"validated"|"deprecated",
+          source: string /* "builtin" | "user" | "demonstration:<task_id>" */,
+          success_count: number, failure_count: number,
+          last_validated_at: string|null, validation_report: object|null, created_at, updated_at,
+          definition: SkillDefinition }
+SkillDefinition = {
+  name: string /* ^[a-z][a-z0-9_]{1,63}$ */, description: string, version: number,
+  input_schema: object /* JSON-schema subset, type "object"; format "relative_path" inputs are re-rooted during validation */,
+  preconditions: string[],
+  steps: { tool: string, args: object /* may use {{inputs.x}}; {{item}} inside for_each */, description: string,
+           continue_on_error: boolean, for_each: string|null /* name of an array input */ }[]  /* 1..100 */,
+  expected_outcomes: string[], required_permissions: ("READ"|"WRITE"|"EXECUTE"|"EXTERNAL"|"SENSITIVE")[],
+  validation: { checks: { type: "file_exists"|"file_contains"|"exit_code_zero"|"step_succeeded",
+                          path?: string, contains?: string, step?: number, description: string }[],
+                sample_inputs: object,
+                setup_files: Record<string, string> /* fixtures written into the scratch dir before the run */ } }
 ```
-| GET | `/api/skills` | | `Skill[]` |
-| POST | `/api/skills/propose` | `{task_id: string, name?: string}` | `Skill` (status proposed) |
-| POST | `/api/skills/{id}/validate` | `{inputs?: object}` | `Skill` |
-| POST | `/api/skills/{id}/run` | `{inputs: object}` | `Task` |
+- A skill is `validated` only after `POST /validate` ran it for real: its steps execute through the
+  ActionExecutor (policy, approvals and audit apply) with `inputs` (default `validation.sample_inputs`)
+  in a fresh scratch directory `.aura_skill_validation/<name>_v<version>_<id>/` inside the workspace,
+  after `setup_files` are written there, and every check passes. A skill with no checks can never be
+  validated. A failed re-validation demotes a validated skill (builtin or not) to `proposed`.
+- **Builtin skills** (`backend/app/skills/builtin/*.yaml`) install as `proposed` with source `builtin`;
+  validate them like any other skill. Their status survives restarts while the definition is unchanged.
+- `validation_report` holds the last run report (`steps`, `checks`, `success`, `error`, `scratch_dir`).
+- Only `validated` skills can be run or are suggested to the planner.
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/api/skills` | | `Skill[]` (all versions) |
+| POST | `/api/skills/propose` | `{task_id: string, name?: string}` | `Skill` (status proposed; task must be completed) |
+| POST | `/api/skills/{id}/validate` | `{inputs?: object}` | `Skill` (validated or not; see `validation_report`) |
+| POST | `/api/skills/{id}/run` | `{inputs: object, environment?: "browser"|"desktop"|"none"}` | `Task` (201; 422 unless validated) |
 | DELETE | `/api/skills/{id}` | | 204 |
 
 ## Screenshots
+| Method | Path | Body | Response |
+|---|---|---|---|
 | GET | `/api/screenshots/{id}` | | `image/png` |
+
+Screenshots use the same `Authorization: Bearer` header as every HTTP endpoint; `?token=` is **not**
+accepted (it would leak the token into logs and browser history). The dashboard therefore fetches
+them with `fetch()` as blobs instead of plain `<img src>` URLs.
 
 ## WebSocket `/api/ws`
 The server pushes `{seq: number, type: string, task_id: string|null, ts: string, data: object}`.
 Event types:
-- `task.created`, `task.status` `{status, error?}`, `task.plan` `{plan}`, `task.step` `{step: Step}`, `task.observation` `{url, title, screenshot_id, active_app}`, `task.result` `{result}`
+- `task.created` `{task: Task}` (the `Task` shape above: no steps, checkpoints or children), `task.status` `{status, error?}`, `task.plan` `{plan}`, `task.step` `{step: Step}`, `task.observation` `{url, title, screenshot_id, active_app}`, `task.result` `{result}`
 - `approval.requested` `{approval}`, `approval.decided` `{approval}`
 - `safety.killswitch` `{killswitch}`
 - `llm.call` `{provider, model, purpose, success, duration_ms, error_code}`
 - `memory.updated` `{id, kind, action}`
 - `hello` `{version}` on connect. The client may send `{"type":"ping"}` and receive `{"type":"pong"}`.
+
+## Configuration that affects the API
+Environment variables (prefix `AURA_`), see `.env.example`:
+
+| Setting | Default | Effect |
+|---|---|---|
+| `AURA_API_TOKEN` | unset | Require `Authorization: Bearer` on HTTP and `?token=` on the WebSocket. |
+| `AURA_MCP_ENABLED` | `false` | Start MCP servers from `<data_dir>/mcp_servers.json` and register their tools (they then appear in `/api/tools`). |
+| `AURA_OTEL_ENABLED` | `false` | Export OpenTelemetry traces (one server span per HTTP request, `aura.task.run` spans per task). Needs the `otel` extra. |
+| `AURA_OTEL_ENDPOINT` | unset | OTLP/HTTP traces endpoint, e.g. `http://localhost:4318/v1/traces`; unset uses the `OTEL_EXPORTER_OTLP_*` env vars or the exporter default. |
+| `AURA_OTEL_SERVICE_NAME` | `aura-backend` | `service.name` resource attribute. |

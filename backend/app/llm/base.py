@@ -14,7 +14,14 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from app.core.errors import CapabilityUnsupported
+from app.core.errors import LLMCapabilityUnsupported
+
+EmbedInputType = Literal["query", "document"]
+"""Role of the text being embedded, for models with asymmetric retrieval embeddings.
+
+``"query"`` for search queries, ``"document"`` for content being indexed. ``None`` means
+unspecified; providers then use their default behaviour. Providers without an equivalent ignore it.
+"""
 
 
 class Capability(StrEnum):
@@ -113,12 +120,12 @@ class LLMProvider(ABC):
         for m in self.models():
             if m.id == model:
                 return m
-        raise CapabilityUnsupported(f"model {model} not in {self.name} catalog")
+        raise LLMCapabilityUnsupported(f"model {model} not in {self.name} catalog")
 
     def require(self, model: str, cap: Capability) -> ModelInfo:
         info = self.model_info(model)
         if cap not in info.capabilities:
-            raise CapabilityUnsupported(f"{self.name}/{model} does not support {cap.value}")
+            raise LLMCapabilityUnsupported(f"{self.name}/{model} does not support {cap.value}")
         return info
 
     @abstractmethod
@@ -149,7 +156,7 @@ class LLMProvider(ABC):
     async def generate_stream(
         self, model: str, messages: list[Message], params: GenerationParams | None = None
     ) -> AsyncIterator[str]:
-        raise CapabilityUnsupported(f"{self.name} does not implement streaming")
+        raise LLMCapabilityUnsupported(f"{self.name} does not implement streaming")
         yield ""  # pragma: no cover
 
     async def analyze_image(
@@ -158,8 +165,11 @@ class LLMProvider(ABC):
         self.require(model, Capability.VISION)
         return await self.generate(model, [Message(role="user", content=[TextPart(text=prompt), image])], params)
 
-    async def embed(self, model: str, texts: list[str]) -> list[list[float]]:
-        raise CapabilityUnsupported(f"{self.name} does not implement embeddings")
+    async def embed(
+        self, model: str, texts: list[str], *, input_type: EmbedInputType | None = None
+    ) -> list[list[float]]:
+        """Embed ``texts``. ``input_type`` is a hint; adapters that cannot use it ignore it."""
+        raise LLMCapabilityUnsupported(f"{self.name} does not implement embeddings")
 
     @abstractmethod
     async def health_check(self) -> tuple[bool, str]: ...

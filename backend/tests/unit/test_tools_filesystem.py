@@ -188,3 +188,13 @@ async def test_delete_symlink_removes_link_not_target(tool_ctx: ToolContext, wor
     assert (workspace / "target.txt").read_text() == "t"
     assert not (workspace / "link.txt").is_symlink()
     assert (workspace / out.trash_path).is_symlink()
+
+
+async def test_fs_write_append_reports_existing_content_kept(tool_ctx, workspace):
+    from app.tools.filesystem.tools import FsWrite, FsWriteInput
+
+    (workspace / "todo.md").write_text("# TODO\n- call bob\n")
+    out = await FsWrite().run(FsWriteInput(path="todo.md", content="- buy coffee\n", mode="append"), tool_ctx)
+    assert "existing content kept" in out.summary
+    assert out.file_lines == 3
+    assert (workspace / "todo.md").read_text() == "# TODO\n- call bob\n- buy coffee\n"

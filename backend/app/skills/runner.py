@@ -182,7 +182,9 @@ async def validate_skill(
 
     The skill becomes ``validated`` only when every step succeeds AND every validation check passes
     (a skill without checks can never be validated). The report is stored either way.
-    A failed re-validation of a non-builtin validated skill demotes it to ``proposed``.
+    Fixture files from ``validation.setup_files`` are written into the scratch directory first
+    (through the injected executor, like every other file operation).
+    A failed re-validation of a validated skill (builtin or not) demotes it to ``proposed``.
     Returns ``(SkillRecord, SkillRunReport)``.
     """
     record = await store.get(skill_id)
@@ -210,11 +212,33 @@ async def validate_skill(
                 error=f"could not create scratch directory: {setup.error}",
             )
         else:
-            report = await runner.run(defn, sample, path_prefix=prefix)
+            setup_error = await _write_setup_files(runner, prefix, defn.validation.setup_files)
+            if setup_error is not None:
+                report = SkillRunReport(
+                    skill=defn.name,
+                    version=defn.version,
+                    inputs=sample,
+                    success=False,
+                    steps_ok=False,
+                    error=setup_error,
+                )
+            else:
+                report = await runner.run(defn, sample, path_prefix=prefix)
     payload = report.model_dump(mode="json")
     payload["scratch_dir"] = prefix
     updated = await store.record_result(skill_id, report.success, report=payload, validation=True)
-    if not report.success and updated.status == "validated" and updated.source != "builtin":
+    if not report.success and updated.status == "validated":
         updated = await store.set_status(skill_id, "proposed")  # a failed re-validation revokes trust
     log.info("skill.validated" if report.success else "skill.validation_failed", skill_id=skill_id, name=defn.name)
     return updated, report
+
+
+async def _write_setup_files(runner: SkillRunner, prefix: str, files: dict[str, str]) -> str | None:
+    """Write validation fixtures under ``prefix``. Returns an error message, or None on success."""
+    for rel, content in files.items():
+        out = await runner.call_tool(
+            "fs_write", {"path": f"{prefix}/{rel}", "content": content, "mode": "overwrite", "create_parents": True}
+        )
+        if not out.success:
+            return f"could not write validation fixture {rel}: {out.error}"
+    return None

@@ -250,7 +250,7 @@ def build_provider_registry(settings: Settings, catalog: Catalog | None = None) 
             "health_path": pc.health_path,
             "extra_headers": dict(pc.extra_headers) or None,
         }
-        if name == "cohere" and pc.native_base_url:
+        if name in ("cohere", "gemini") and pc.native_base_url:
             kwargs["native_base_url"] = pc.native_base_url
         registry.register(cls(key, catalog.model_infos(name), **kwargs))
         log.info("llm_provider_registered", provider=name, models=len(pc.models))

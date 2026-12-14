@@ -13,9 +13,9 @@ from pydantic import BaseModel, SecretStr
 
 from app.core.errors import (
     AuthenticationFailed,
-    CapabilityUnsupported,
     ContextOverflow,
     InvalidModelOutput,
+    LLMCapabilityUnsupported,
     LLMTimeout,
     NoProviderAvailable,
     ProviderNotConfigured,
@@ -324,7 +324,7 @@ async def test_circuit_breaker_after_exhausted_rate_limits(two: Callable[..., Ha
     [
         AuthenticationFailed("bad key"),
         BillingRequired("402"),
-        CapabilityUnsupported("nope"),
+        LLMCapabilityUnsupported("nope"),
         InvalidModelOutput("garbage"),
         ContextOverflow("too long"),
     ],

@@ -50,11 +50,15 @@ providers:
         tier: fast
         context_window: 8192
         embedding_dim: 3072
+        # rejects task_type: retrieval role goes in a text prefix
+        quirks: {embed_task_mode: prefix}
       gemini-embedding-001:
         capabilities: [embeddings]
         tier: fast
         context_window: 2048
         embedding_dim: 3072
+        # native batchEmbedContents with taskType RETRIEVAL_QUERY / RETRIEVAL_DOCUMENT
+        quirks: {embed_task_mode: task_type}
 
   groq:
     base_url: https://api.groq.com/openai/v1

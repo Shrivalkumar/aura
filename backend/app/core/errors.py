@@ -39,6 +39,18 @@ class ValidationFailure(AuraError):
     http_status = 422
 
 
+class CapabilityUnsupported(AuraError):
+    """A component (model, provider, computer session, ...) cannot do what was asked.
+
+    Layer-neutral base: catch this to handle any unsupported capability. Layers raise
+    their own subclass (``LLMCapabilityUnsupported``, ``ComputerCapabilityUnsupported``)
+    so that, e.g., the LLM router's ``except LLMError`` fallback never sees computer errors.
+    """
+
+    code = "capability_unsupported"
+    http_status = 501
+
+
 # --- security ---
 class SecurityError(AuraError):
     code = "security_error"
@@ -114,7 +126,17 @@ class InvalidModelOutput(LLMError):
     retryable = True
 
 
-class CapabilityUnsupported(LLMError):
+class BillingRequired(LLMError):
+    """HTTP 402: the account needs credits / pay-as-you-go. Not retryable."""
+
+    code = "billing_required"
+    http_status = 402
+    retryable = False
+
+
+class LLMCapabilityUnsupported(LLMError, CapabilityUnsupported):
+    """The model/provider does not support the requested operation (tools, vision, embeddings...)."""
+
     code = "llm_capability_unsupported"
     http_status = 501
 
@@ -155,6 +177,13 @@ class ElementNotFound(ComputerError):
 class BackendUnavailable(ComputerError):
     code = "backend_unavailable"
     http_status = 503
+
+
+class ComputerCapabilityUnsupported(ComputerError, CapabilityUnsupported):
+    """The computer session/backend cannot perform this action (e.g. desktop input on macOS)."""
+
+    code = "computer_capability_unsupported"
+    http_status = 501
 
 
 # --- runtime ---
