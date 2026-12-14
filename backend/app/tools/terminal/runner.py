@@ -119,7 +119,9 @@ def _path_candidates(arg: str) -> list[str]:
         if "=" in arg:
             cands.append(arg.split("=", 1)[1])
         if not arg.startswith("--") and len(arg) > 2:
-            cands.append(arg[2:])  # e.g. -I../include, -o/etc/x
+            # A short-option cluster may carry an attached value after ANY option letter:
+            # -o/etc/x, but also -uo/etc/x or -mo.git/config (SEC-1). Check every suffix.
+            cands.extend(arg[i:] for i in range(2, len(arg)))
     return [c for c in cands if c]
 
 

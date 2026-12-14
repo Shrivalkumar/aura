@@ -1,6 +1,6 @@
 # AURA — Progress & Handoff
 
-_Last updated: 2026-12-14 · Paused at the user's request._
+_Last updated: 2026-12-14 (session 2, resumed)._
 
 ## Current phase
 Phases 0–3 are done. Phase 4 (memory and skills) and Phase 6 (security) are mostly done. Phase 5 (delegation and resume) is implemented but has had no live model test. Phase 7 (benchmarks and docs polish) has not started.
@@ -23,22 +23,24 @@ Phases 0–3 are done. Phase 4 (memory and skills) and Phase 6 (security) are mo
   7. Prompt-injection page cannot trigger a deletion
   8. Validated skill runs deterministically
 
-## Changes since the last commit (61dcd52), not yet committed
-- `backend/app/llm/catalog.yaml`:
-  - Planning now routes to OpenRouter Nemotron-Ultra first.
-  - Verification routes to `gemini-3.5-flash-lite`.
-  - Gemini thinking models use `reasoning_effort: low`.
-  - Reason: on 2026-12-14, Gemini thinking models took 40–110 s per structured call and often timed out.
-- `backend/app/llm/providers/openai_compat.py`: new `extra_body` model quirk for catalog-set provider parameters.
-- `backend/app/config/settings.py`: `llm_request_timeout_s` lowered from 90 to 60.
-- `backend/app/agent/planner/prompts.py` and `backend/app/agent/runtime/loop.py`: the action prompt now lists the actions already taken in the current subtask and requires `subtask_done` once its postconditions are met. Before this, live models kept acting instead of advancing.
-- `backend/app/security/injection.py`: no longer flags AURA's own `<untrusted_content>` wrapper as an injection. The bug made every write after a read require approval.
-- `backend/app/security/sandbox.py`:
-  - Blocks clustered short flags (`python -Bc`, `node -pe`) and `sort --compress-program`.
-  - Compilers and `pip install` are marked `arbitrary_code`.
-  - New public `is_forbidden_name()`.
-- `pyproject.toml`: package-data for the YAML files.
-- Tests updated or added for all of the above.
+## Session 2 (2026-12-14)
+- Committed the session-1 changes (2dafca1) after a full green run.
+- Added README.md, docs/development.md and LICENSE.
+- **Independent security review.** It found one critical issue, SEC-1, now fixed. A clustered short option (`sort -uo/outside/x`, `sort -mo.git/config`) bypassed the argv path check, which allowed a write outside the workspace and a git-filter path to running code, with no approval needed. Fix: `_path_candidates` now checks every suffix of the cluster. The reviewer's proof tests now pass (`tests/security/test_review_argv.py`). Everything else reviewed was sound; see the review notes below.
+- **Benchmark harness:** `benchmarks/tasks.yaml` (20 tasks) and `benchmarks/run.py`.
+  - Success is judged by deterministic checks.
+  - False success is tracked.
+  - Approvals are denied unless the operator passes `--auto-approve`.
+- **First live smoke run** (3 tasks: fs-01, fs-04, rep-08): 3/3 passed checks, 0 false successes, average 29 s, 30 LLM calls (3 failed and were retried). Results are in `benchmarks/results/20261214T121928Z.json`. This is not the full 20-task run.
+- **Frontend checked against the live backend:** all 8 pages render with no console errors, and the Vite proxy works. Note that Vite listens on `localhost` (IPv6).
+- **Fixes:**
+  - API timestamps now carry a UTC offset (the UI had been showing "6 hr. ago").
+  - Action steps record the screenshot they were decided on.
+  - Provider health is probed at startup.
+  - The `browser_type` description steers the model to click buttons; `submit=true` (Enter) is SENSITIVE.
+- **Live browser task:** the first attempt chose `submit=true` and waited for approval. That approval is for the user, not the agent, to grant. Rerunning after the description change.
+
+**Security review: not yet deeply reviewed:** MCP tool output handling, episodic memory `to_prompt`, router retry bounds.
 
 ## Known issues / limitations
 - Port 8000 is also used by another program the user runs (PID 16375, IPv6 `*:8000`). AURA binds `127.0.0.1:8000`, so use `http://127.0.0.1:8000` rather than `localhost`, or run AURA on another port and set `AURA_BACKEND_URL` for the frontend dev proxy.

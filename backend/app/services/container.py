@@ -6,6 +6,7 @@ error is logged and surfaced in /api/system/status rather than crashing the app.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -74,6 +75,9 @@ class Container:
     init_errors: dict[str, str] = field(default_factory=dict)
 
     async def startup(self) -> None:
+        if self.providers is not None and self.providers.configured():
+            # Cheap background health probes so the status page isn't "unknown" until a manual check.
+            self._health_task = asyncio.create_task(self._probe_providers(), name="provider-health")
         expired = await self.approvals.expire_orphans()
         interrupted = await self.manager.recover_on_startup()
         if expired or interrupted:
@@ -94,7 +98,18 @@ class Container:
                 self.init_errors["mcp"] = f"{type(e).__name__}: {e}"
                 log.error("mcp_start_failed", exc_info=True)
 
+    async def _probe_providers(self) -> None:
+        assert self.providers is not None
+        for name in self.providers.configured():
+            try:
+                await asyncio.wait_for(self.providers.health(name), 20)
+            except Exception:
+                log.warning("provider_health_probe_failed", provider=name, exc_info=True)
+
     async def shutdown(self) -> None:
+        task = getattr(self, "_health_task", None)
+        if task is not None and not task.done():
+            task.cancel()
         await self.manager.shutdown()
         for name, closer in (
             ("mcp", getattr(self.mcp, "stop", None)),

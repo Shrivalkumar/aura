@@ -485,7 +485,13 @@ class TypeInput(BaseModel):
     ref: str | None = Field(None, description="Ref of the field to type into; omit to type into the focused element.")
     text: str = Field(..., max_length=10_000, description="Text to type.")
     clear: bool = Field(True, description="Replace the field's current content (default) instead of appending.")
-    submit: bool = Field(False, description="Press Enter afterwards (submits forms; requires approval).")
+    submit: bool = Field(
+        False,
+        description=(
+            "Press Enter afterwards. This can submit forms, so it ALWAYS requires human approval. "
+            "Leave false and click the page's visible button instead whenever one exists."
+        ),
+    )
 
 
 class TypeOutput(ChangeOutput):
@@ -500,7 +506,10 @@ class TypeOutput(ChangeOutput):
 class BrowserType(Tool):
     spec = ToolSpec(
         name="browser_type",
-        description="Type text into a field (by ref, or the focused element). submit=true presses Enter.",
+        description=(
+            "Type text into a field (by ref, or the focused element). Keep submit=false and click the "
+            "relevant button afterwards; submit=true presses Enter and requires human approval."
+        ),
         permissions=EXT,
         environment="browser",
         timeout_s=30,

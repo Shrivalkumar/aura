@@ -427,6 +427,8 @@ class TaskRunner:
             rationale=decision.rationale,
             subtask_id=subtask_id,
             idempotency_key=sig,
+            # the state the decision was based on (visible in the UI while awaiting approval/running)
+            screenshot_id=(obs_meta or {}).get("screenshot_id"),
         )
 
         async def on_status(status: str, info: dict[str, Any]) -> None:
