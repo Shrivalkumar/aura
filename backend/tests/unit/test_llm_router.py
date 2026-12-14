@@ -509,3 +509,16 @@ async def test_account_wide_daily_cap_cools_down_whole_provider() -> None:
     assert out.text == "from b"
     assert len(a.calls) == 1  # m2 skipped: the whole account is capped
     assert h.router.cooldown_remaining("a") > 0
+
+
+async def test_gemini_quota_message_mentioning_billing_is_per_model() -> None:
+    msg = (
+        "gemini/gemini-3.8-flash: rate limited (HTTP 429): You exceeded your current quota, please check your "
+        "plan and billing details. Quota exceeded for metric: generate_content_free_tier_requests, "
+        "quotaId: GenerateRequestsPerDayPerProjectPerModel-FreeTier"
+    )
+    a = FakeProvider("a", [model("a", "big", tier="strong"), model("a", "lite")], [RateLimited(msg), resp("lite ok")])
+    cat = make_catalog({p.value: [("a", "big"), ("a", "lite")] for p in Purpose})
+    h = Harness([a], cat, max_retries=0)
+    assert (await h.router.generate(Purpose.GENERAL, USER)).text == "lite ok"
+    assert h.router.cooldown_remaining("a") == 0

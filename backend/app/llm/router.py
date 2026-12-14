@@ -106,11 +106,16 @@ class CallRecord(BaseModel):
 OnCall = Callable[[CallRecord], Awaitable[None]]
 
 
-_ACCOUNT_WIDE_MARKERS = ("per-day", "per day", "daily", "free-models-per", "credits", "billing")
+# Explicit account-wide caps (e.g. OpenRouter "free-models-per-day"). Deliberately narrow: Gemini's
+# per-model quota errors mention "plan and billing", so generic words must not match.
+_ACCOUNT_WIDE_MARKERS = ("free-models-per-day", "free-models-per-min", "per-day limit for all models")
+_PER_MODEL_MARKERS = ("permodel", "per_model", "per model")
 
 
 def _is_account_wide_limit(exc: LLMError) -> bool:
     text = (exc.message or "").lower()
+    if any(m in text for m in _PER_MODEL_MARKERS):
+        return False
     return any(m in text for m in _ACCOUNT_WIDE_MARKERS)
 
 

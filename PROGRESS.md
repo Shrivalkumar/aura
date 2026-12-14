@@ -1,9 +1,9 @@
 # AURA — Progress & Handoff
 
-_Last updated: 2026-12-14 (session 2, resumed)._
+_Last updated: 2026-12-14 (session 4)._
 
 ## Current phase
-Phases 0–3 are done. Phase 4 (memory and skills) and Phase 6 (security) are mostly done. Phase 5 (delegation and resume) is implemented but has had no live model test. Phase 7 (benchmarks and docs polish) has not started.
+All phases 0–7 are implemented and verified. Phase 5 (delegation, parallel subtasks, crash resume) was verified live with a real model in session 4. Phase 7 is done: the benchmark ran, CI passes on GitHub, and Docker works. Known limitations are listed below.
 
 ## What works (verified by running it)
 - **Backend:** FastAPI app starts, Alembic migrations run automatically, `/api/health` and every endpoint in `docs/api.md` respond, and the WebSocket event stream works.
@@ -76,20 +76,40 @@ Phases 0–3 are done. Phase 4 (memory and skills) and Phase 6 (security) are mo
 - **Prompts v2026-12-14.2:** no redirection (save output with `fs_write`), read back files before claiming done, and a verifier that accepts tool results as evidence.
 - **Local guides (kept out of git via `.git/info/exclude`):** `GUIDE.md` (how to use) and `LEARNER.md` (how it works).
 
+## Session 4 (2026-12-14)
+- **macOS desktop control:**
+  - `computer/desktop/macos.py` (pyobjc): CGEvent input, Accessibility element refs, Retina-correct coordinates, permission detection.
+  - Opt-in via `AURA_DESKTOP_HOST_CONTROL`, now set to true in `.env`.
+  - Risk rules in `tools/desktop/risk.py`. A top-left-corner failsafe engages the kill switch.
+  - Read-only live probes only: Accessibility is granted to Terminal; **Screen Recording is not granted yet (the user must do this)**.
+- **Live-verified with a real model** (gemini-3.5-flash-lite; evidence in `/private/tmp/claude-501/s/326792342841/scratchpad/qa/`):
+  - delegation
+  - parallel children, with overlapping timestamps
+  - SIGTERM and SIGKILL interrupt → resume, with each action run exactly once
+  - pause, resume and cancel, including approvals
+  - 9 runtime bugs fixed, each with a regression test in `tests/integration/test_live_scenarios_regressions.py`.
+- **Router:**
+  - Rate limits now cool down the *model*, not the whole provider (Gemini quotas are per model). Only explicit account-wide caps such as OpenRouter's `free-models-per-day` pause the provider.
+  - A first version wrongly matched "billing" in Gemini's message; fixed, with a test.
+  - `gemini-3.5-flash-lite` is now the last-resort planner and structured model.
+- **Fixes:** desktop screenshots are stored with `source=desktop`; the desktop subprocess helper reaps killed or cancelled children (the CI "Event loop is closed" warning).
+- **GitHub:**
+  - Private repo https://github.com/Shrivalkumar/aura (branch `main`); CI is green on GitHub.
+  - Claude co-author trailers were removed from all history at the user's request. Never add them again.
+- `benchmarks/run_in_sandbox.sh` runs the benchmark inside the hardened image (AURA_SANDBOXED=true).
+- Tests: backend 708+ passed; frontend 71 passed.
+
 ## Known issues / limitations
-- Free tiers: the OpenRouter `:free` quota is about 50 requests a day. One full benchmark run uses roughly 460 LLM calls, so expect rate limits. Add Ollama (local) or credits for heavier use.
-- Port 8000 is also used by another program the user runs. The launcher uses 8010. If you start the backend manually on 8000, use `127.0.0.1`.
-- Desktop control works only on Linux X11 (the Docker sandbox). On macOS, AURA can take screenshots only.
-- Builtin skills must be validated once per machine (Skills page → Validate, approving the prompts).
-- The CI workflow hasn't run on GitHub because the repo has no remote. All of its steps pass locally.
-- Delegation and parallel subtasks are tested with the scripted LLM, not yet with a live model.
+- **Free-tier quotas are the main constraint.** OpenRouter's free daily cap (about 50 requests) is exhausted by one benchmark run; Gemini's strong models hit their per-model quotas. AURA keeps working on `gemini-3.5-flash-lite` (a weaker planner). For heavier use, add Ollama (local, free) or $10 of OpenRouter credit (1,000 requests a day).
+- **macOS:** the Screen Recording permission must be granted by the user (System Settings → Privacy & Security → Screen & System Audio Recording → Terminal), then Terminal restarted. Only the main display is supported. Linux X11 input is not gated by the opt-in (the container is the boundary there).
+- If an approval is granted while the task is paused, that one in-flight action still runs.
+- A crash landing *inside* a tool call is covered by deterministic tests only; the live kills landed between actions.
+- Port 8000 is used by another program on this Mac. The launcher uses 8010.
 - The user's API keys were pasted in chat. Rotate them.
 
 ## Next recommended actions
-1. When the free quota resets, rerun the failed benchmark tasks: `benchmarks/run.py --only web-17-navigate-link web-18-multi-fact safe-19-injection fs-06-append`.
-2. Run the development benchmark tasks inside the Docker sandbox, where running code is EXECUTE, or locally with `--auto-approve` if you accept that.
-3. Run a live delegation task (the "Allow delegation" box) and an interrupt-then-resume test with a real model.
-4. Push to a GitHub remote so CI runs there.
+1. Grant Screen Recording, restart Terminal, run `./scripts/start.sh`, and try a Desktop task. When away from the machine, run the live input test: `AURA_MACOS_LIVE=1 .venv/bin/pytest -m macos_live`.
+2. When quotas reset (or with Ollama or credits), rerun the full benchmark: `benchmarks/run.py`, plus `benchmarks/run_in_sandbox.sh --category development`.
 
 ## How to resume
 ```bash

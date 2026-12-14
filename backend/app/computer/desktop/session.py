@@ -99,10 +99,16 @@ async def _run(argv: list[str], *, timeout: float = _SUBPROCESS_TIMEOUT_S) -> st
         raise BackendUnavailable(f"{argv[0]} unavailable: {exc}") from exc
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    except TimeoutError as exc:
+    except BaseException as exc:
+        # Timeout or cancellation (e.g. shutdown): kill AND reap the child so its transport is closed
+        # while the event loop is still alive (otherwise "Event loop is closed" at GC time).
         with contextlib.suppress(ProcessLookupError):
             proc.kill()
-        raise BackendUnavailable(f"{argv[0]} timed out") from exc
+        with contextlib.suppress(BaseException):
+            await asyncio.wait_for(asyncio.shield(proc.wait()), timeout=2.0)
+        if isinstance(exc, TimeoutError):
+            raise BackendUnavailable(f"{argv[0]} timed out") from exc
+        raise
     if proc.returncode != 0:
         raise BackendUnavailable(
             f"{argv[0]} failed (exit {proc.returncode})", details={"stderr": err.decode(errors="replace")[:300]}
