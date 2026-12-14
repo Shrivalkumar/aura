@@ -73,21 +73,38 @@ def action_signature(tool: str, args: dict[str, Any]) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
-class FailureTracker:
-    """Tracks failures per identical action and consecutive failures overall."""
+# Tools that only observe: repeating one with identical arguments, while nothing else changed,
+# cannot produce new information (live runs showed models looping fs_read until the step budget ran out).
+READ_ONLY_TOOLS = frozenset(
+    {"fs_read", "fs_list", "fs_stat", "fs_search", "git_status", "git_diff", "process_list", "env_check"}
+)
 
-    def __init__(self, max_identical: int = 2, replan_after: int = 3) -> None:
+
+class FailureTracker:
+    """Tracks failures per identical action, consecutive failures, and no-progress read loops."""
+
+    def __init__(self, max_identical: int = 2, replan_after: int = 3, max_repeat_reads: int = 2) -> None:
         self.by_sig: Counter[str] = Counter()
+        self.reads: Counter[str] = Counter()
         self.consecutive = 0
         self.max_identical = max_identical
         self.replan_after = replan_after
+        self.max_repeat_reads = max_repeat_reads
 
     def blocked(self, sig: str) -> bool:
         return self.by_sig[sig] >= self.max_identical
 
-    def record(self, sig: str, ok: bool) -> None:
+    def read_loop(self, sig: str) -> bool:
+        """True if this identical read-only action already succeeded max_repeat_reads times with no change since."""
+        return self.reads[sig] >= self.max_repeat_reads
+
+    def record(self, sig: str, ok: bool, tool: str | None = None) -> None:
         if ok:
             self.consecutive = 0
+            if tool in READ_ONLY_TOOLS:
+                self.reads[sig] += 1
+            elif tool is not None:
+                self.reads.clear()  # state may have changed: re-reading is useful again
         else:
             self.consecutive += 1
             self.by_sig[sig] += 1
@@ -100,8 +117,9 @@ class FailureTracker:
         self.consecutive = 0
 
     def snapshot(self) -> dict[str, Any]:
-        return {"by_sig": dict(self.by_sig), "consecutive": self.consecutive}
+        return {"by_sig": dict(self.by_sig), "consecutive": self.consecutive, "reads": dict(self.reads)}
 
     def restore(self, data: dict[str, Any]) -> None:
         self.by_sig = Counter(data.get("by_sig", {}))
         self.consecutive = int(data.get("consecutive", 0))
+        self.reads = Counter(data.get("reads", {}))

@@ -20,8 +20,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import os
+import shutil
 import signal
+import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -244,7 +247,35 @@ def git_env(ctx: ToolContext, cwd: Path) -> dict[str, str]:
     for i, (k, v) in enumerate(GIT_CONFIG_OVERRIDES.items()):
         env[f"GIT_CONFIG_KEY_{i}"] = k
         env[f"GIT_CONFIG_VALUE_{i}"] = v
+    if not _user_has_git_identity():
+        # Fresh sandboxes have no identity and `git config` is not allowlisted, so commits would always
+        # fail. Supply a neutral identity ONLY when the user has none (their global identity always wins).
+        env.update(_FALLBACK_GIT_IDENTITY)
     return env
+
+
+_FALLBACK_GIT_IDENTITY = {
+    "GIT_AUTHOR_NAME": "AURA Agent",
+    "GIT_AUTHOR_EMAIL": "aura-agent@localhost",
+    "GIT_COMMITTER_NAME": "AURA Agent",
+    "GIT_COMMITTER_EMAIL": "aura-agent@localhost",
+}
+
+
+@functools.lru_cache(maxsize=1)
+def _user_has_git_identity() -> bool:
+    if os.environ.get("GIT_AUTHOR_EMAIL") or os.environ.get("EMAIL"):
+        return True
+    git = shutil.which("git")
+    if git is None:
+        return True  # nothing to configure
+    try:
+        res = subprocess.run(  # argv only, no shell; reads the user's own global config
+            [git, "config", "--global", "--get", "user.email"], capture_output=True, text=True, timeout=5, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return bool(res.stdout.strip())
 
 
 # Repository-controlled config (local/worktree scope, including files it pulls in

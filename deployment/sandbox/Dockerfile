@@ -15,7 +15,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY backend/pyproject.toml ./
 COPY backend/app ./app
-RUN pip install --no-cache-dir ".[perception,mcp]" \
+RUN pip install --no-cache-dir ".[perception,mcp]" pytest \
     && python -m playwright install --with-deps chromium \
     && chmod -R a+rX /opt/ms-playwright
 COPY backend/alembic.ini ./

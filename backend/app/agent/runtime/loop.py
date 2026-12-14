@@ -563,6 +563,18 @@ class TaskRunner:
             wm.add_note(f"Do NOT repeat {tool} with the same arguments: it failed {self.failures.max_identical}x.")
             self.failures.record(sig, ok=False)
             return None
+        if self.failures.read_loop(sig):
+            await self._note(
+                f"Skipped re-running {tool} with identical arguments: its result is already known and nothing "
+                "changed since. Act on it (decide subtask_done, a different action, or replan).",
+                subtask_id,
+            )
+            wm.add_note(
+                f"You already have the result of {tool} {args}; do not request it again. "
+                "Use it: take a different action, mark the subtask done if its postconditions hold, or replan."
+            )
+            self.failures.record(sig, ok=False)
+            return None
         step = await self.repo.add_step(
             self.task_id,
             kind="action",
@@ -642,7 +654,7 @@ class TaskRunner:
             screenshot_id=res.screenshot_id or (obs_meta or {}).get("screenshot_id"),
         )
         ok = res.ok
-        self.failures.record(sig, ok)
+        self.failures.record(sig, ok, tool)
         text = self._result_text(res)
         if res.output and detect_injection(str(res.output)[:20000]):
             self.injection_risk_steps = 3
