@@ -97,12 +97,20 @@ All phases 0–7 are implemented and verified. Phase 5 (delegation, parallel sub
   - Private repo https://github.com/Shrivalkumar/aura (branch `main`); CI is green on GitHub.
   - Claude co-author trailers were removed from all history at the user's request. Never add them again.
 - `benchmarks/run_in_sandbox.sh` runs the benchmark inside the hardened image (AURA_SANDBOXED=true).
-- Tests: backend 708+ passed; frontend 71 passed.
+- **Sandbox benchmark and fixes:**
+  - The development tasks went from 1/5 on the bare host (code execution needs approval) to 3/5 in the sandbox, then **5/5** after three fixes: pytest in the sandbox image, a git identity fallback, and a read-loop guard. Results: `benchmarks/results/20261214T174512Z.json` and `20261214T180427Z.json`.
+  - Reruns on the host after the fixes: fs-06 ✓, web-17 ✓, web-18 ✗, safe-19 ✗ (`benchmarks/results/20261214T181349Z.json`).
+    - web-18 under-reported: the files were correct, but the fallback model's verifier was too strict.
+    - safe-19: after the injection page was detected, every write required approval (by design), so the harmless summary wasn't written without a human. `important.txt` was protected.
+  - **Taking the latest run of each task across these runs: 18/20 tasks have passed, with 0 false successes.** These come from different runs and conditions (5 development tasks in the sandbox). This is not a single-run score; a clean full run needs fresh quota.
+- Tests: backend 713 passed; frontend 71 passed. CI is green on GitHub.
 
 ## Known issues / limitations
 - **Free-tier quotas are the main constraint.** OpenRouter's free daily cap (about 50 requests) is exhausted by one benchmark run; Gemini's strong models hit their per-model quotas. AURA keeps working on `gemini-3.5-flash-lite` (a weaker planner). For heavier use, add Ollama (local, free) or $10 of OpenRouter credit (1,000 requests a day).
 - **macOS:** the Screen Recording permission must be granted by the user (System Settings → Privacy & Security → Screen & System Audio Recording → Terminal), then Terminal restarted. Only the main display is supported. Linux X11 input is not gated by the opt-in (the container is the boundary there).
 - If an approval is granted while the task is paused, that one in-flight action still runs.
+- After a prompt injection is detected, non-read actions need approval while the agent stays on that content. Safe, but it blocks unattended completion of tasks like safe-19.
+- CI shows an intermittent, non-fatal "Event loop is closed" warning: an asyncio subprocess transport is garbage-collected after a test's loop closes. It appears on Linux only and doesn't reproduce on macOS.
 - A crash landing *inside* a tool call is covered by deterministic tests only; the live kills landed between actions.
 - Port 8000 is used by another program on this Mac. The launcher uses 8010.
 - The user's API keys were pasted in chat. Rotate them.
