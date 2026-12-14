@@ -129,8 +129,9 @@ async def test_router_routes_with_default_catalog() -> None:
     reg = build_provider_registry(make_settings(GEMINI_API_KEY=GEMINI_KEY, GROQ_API_KEY=GROQ_KEY))
     router = LLMRouter(reg, reg.catalog)
     plan = router.candidates(Purpose.PLANNING)
-    assert (plan[0].provider, plan[0].model.id) == ("gemini", "gemini-4-hydrogen")
-    assert (plan[1].provider, plan[1].model.id) == ("groq", "openai/gpt-oss-120b")
+    # catalog order (2026-12-14 latency measurements): openrouter (unconfigured here) -> groq -> gemini
+    assert (plan[0].provider, plan[0].model.id) == ("groq", "openai/gpt-oss-120b")
+    assert (plan[1].provider, plan[1].model.id) == ("gemini", "gemini-3.8-flash")
     action = router.candidates(Purpose.ACTION, [Capability.TOOLS])
     assert (action[0].provider, action[0].model.id) == ("groq", "openai/gpt-oss-20b")
     emb = router.candidates(Purpose.EMBEDDINGS)

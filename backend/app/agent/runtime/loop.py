@@ -84,6 +84,7 @@ class TaskRunner:
         self.subtask_steps: dict[str, int] = {}
         self.false_done_claims: dict[str, int] = {}
         self.planner_failures = 0
+        self.subtask_log: dict[str, list[str]] = {}
 
     # ------------------------------------------------------------------ helpers
     def _tools(self, opts: TaskOptions) -> list[Tool]:
@@ -277,7 +278,13 @@ class TaskRunner:
                     tools=tools,
                     objective=objective,
                     plan_text=plan_text(plan),
-                    subtask_text=subtask_text(subtask),
+                    subtask_text=subtask_text(subtask)
+                    + (
+                        "\nActions already taken for this subtask:\n"
+                        + "\n".join(self.subtask_log.get(subtask.id, [])[-8:])
+                        if self.subtask_log.get(subtask.id)
+                        else "\nNo actions taken for this subtask yet."
+                    ),
                     working_memory=wm.to_prompt(3500) + user_ctx,
                     observation=obs_text,
                     last_result=last_result,
@@ -301,6 +308,8 @@ class TaskRunner:
                 action_count += 1
                 self.subtask_steps[subtask.id] = used + 1
                 last_result = self._result_text(res) if res else "(action was not executed — see notes)"
+                outcome = "OK" if (res and res.ok) else "FAILED"
+                self.subtask_log.setdefault(subtask.id, []).append(f"- {outcome} {decision.tool} {decision.args}"[:300])
                 if self.failures.should_replan:
                     self.failures.reset_consecutive()
                     new_plan = await self._replan(

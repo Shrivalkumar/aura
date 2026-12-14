@@ -314,6 +314,12 @@ class OpenAICompatibleProvider(LLMProvider):
             payload["temperature"] = p.temperature
         if p.max_tokens is not None:
             payload[str(quirks.get("max_tokens_field", "max_tokens"))] = p.max_tokens
+        extra = quirks.get("extra_body")
+        if isinstance(extra, dict):
+            # Catalog-configured provider parameters (e.g. Gemini reasoning_effort). Never overrides core fields.
+            for k, v in extra.items():
+                if k not in ("model", "messages"):
+                    payload.setdefault(str(k), v)
         return payload
 
     def _parse_completion(self, model: str, data: Any, started_ms: float) -> LLMResponse:

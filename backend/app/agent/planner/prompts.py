@@ -114,6 +114,9 @@ AVAILABLE TOOLS:
 {tools_catalog(tools)}
 
 Step budget remaining: {steps_left}.
+FIRST check: are the CURRENT SUBTASK's postconditions already satisfied by the actions taken for it and the LAST
+ACTION RESULT? If yes, you MUST answer decision="subtask_done" now (do not take more actions for a finished subtask,
+and do not start work on later subtasks inside this one). If the whole objective is done, answer "finish".
 Decide the single next step. Use decision="act" with one tool call, "subtask_done" only when the current subtask's
 postconditions are visibly satisfied by evidence above, "finish" only when the entire objective is achieved,
 "replan" if the plan no longer fits reality, "ask_user" if essential information is missing, or "give_up" if impossible."""

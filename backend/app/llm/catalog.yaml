@@ -28,12 +28,12 @@ providers:
         capabilities: [chat, tools, structured, vision, stream]
         tier: strong
         context_window: 1048576
-        quirks: {structured_mode: json_schema}
+        quirks: {structured_mode: json_schema, extra_body: {reasoning_effort: low}}
       gemini-3.8-flash:
         capabilities: [chat, tools, structured, vision, stream]
         tier: strong
         context_window: 1048576
-        quirks: {structured_mode: json_schema}
+        quirks: {structured_mode: json_schema, extra_body: {reasoning_effort: low}}
       gemini-3.5-flash-lite:
         capabilities: [chat, tools, structured, vision, stream]
         tier: fast
@@ -274,10 +274,13 @@ providers:
 # capability are skipped; other configured models with the capability are appended as
 # fallbacks (strong tier first for planning, fast first for action/summarization).
 routing:
+  # Ordered by measured interactive latency on 2026-12-14: Gemini thinking models took 40-110s
+  # (often timing out) for structured plans; Nemotron Ultra (OpenRouter free) returned valid plans in ~19s.
   planning:
-    - {provider: gemini, model: gemini-4-hydrogen}
-    - {provider: groq, model: openai/gpt-oss-120b}
     - {provider: openrouter, model: "nvidia/nemotron-3-ultra-550b-a55b:free"}
+    - {provider: groq, model: openai/gpt-oss-120b}
+    - {provider: gemini, model: gemini-3.8-flash}
+    - {provider: gemini, model: gemini-4-hydrogen}
     - {provider: cerebras, model: gpt-oss-120b}
     - {provider: mistral, model: mistral-large-latest}
     - {provider: ollama, model: "qwen3.8:27b"}
@@ -307,6 +310,7 @@ routing:
     - {provider: ollama, model: "gemma4:12b"}
   # Not in the research table: mirrors planning/structured (a strong model checking results).
   verification:
+    - {provider: gemini, model: gemini-3.5-flash-lite}
     - {provider: gemini, model: gemini-3.8-flash}
     - {provider: groq, model: openai/gpt-oss-120b}
     - {provider: openrouter, model: "meta/muse-ember-1.1:free"}

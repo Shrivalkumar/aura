@@ -74,7 +74,7 @@ class Settings(BaseSettings):
     ollama_base_url: str | None = Field(default=None, validation_alias="OLLAMA_BASE_URL")
     # Optional YAML overriding model catalog / routing (see docs/model-providers.md)
     llm_config_file: Path | None = None
-    llm_request_timeout_s: float = 90.0
+    llm_request_timeout_s: float = 60.0
     llm_max_retries: int = 2
 
     @field_validator("workspace_dirs", mode="after")
