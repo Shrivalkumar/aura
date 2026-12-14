@@ -288,6 +288,9 @@ routing:
     - {provider: cerebras, model: gpt-oss-120b}
     - {provider: mistral, model: mistral-large-latest}
     - {provider: ollama, model: "qwen3.8:27b"}
+    # Last resort when the free strong models are rate-limited (OpenRouter daily cap): weaker
+    # planner, but returned valid structured plans in ~2-4s on 2026-12-14.
+    - {provider: gemini, model: gemini-3.5-flash-lite}
   action:
     - {provider: groq, model: openai/gpt-oss-20b}
     - {provider: gemini, model: gemini-3.5-flash-lite}
@@ -307,6 +310,7 @@ routing:
     - {provider: openrouter, model: "meta/muse-ember-1.1:free"}
     - {provider: cerebras, model: qwen-3.8-27b}
     - {provider: mistral, model: mistral-small-latest}
+    - {provider: gemini, model: gemini-3.5-flash-lite}
   summarization:
     - {provider: gemini, model: gemini-3.5-flash-lite}
     - {provider: openrouter, model: "nvidia/nemotron-3.5-lightning:free"}
