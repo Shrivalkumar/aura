@@ -38,7 +38,7 @@ Phases 0–3 are done. Phase 4 (memory and skills) and Phase 6 (security) are mo
   - Action steps record the screenshot they were decided on.
   - Provider health is probed at startup.
   - The `browser_type` description steers the model to click buttons; `submit=true` (Enter) is SENSITIVE.
-- **Live browser task:** the first attempt chose `submit=true` and waited for approval. That approval is for the user, not the agent, to grant. Rerunning after the description change.
+- **Live browser task:** the first attempt chose `submit=true` and waited for approval. That approval is for the user, not the agent, to grant, so I cancelled the task. After the description change, the rerun **completed with no approvals**. Task `0c803c95…`, 10 steps: navigate → type milk → click Add → verify → type bread → click Add → verify → finish.
 
 **Security review: not yet deeply reviewed:** MCP tool output handling, episodic memory `to_prompt`, router retry bounds.
 
@@ -56,14 +56,12 @@ Phases 0–3 are done. Phase 4 (memory and skills) and Phase 6 (security) are mo
 - The user's API keys were pasted in chat. Recommend rotating them after testing.
 
 ## Next recommended actions
-1. Commit the uncommitted changes listed above, after running `cd backend && .venv/bin/pytest -q` once.
-2. Run live tasks in browser mode (for example, extract info from a site into a report) and tune prompts and routing.
-3. Run an independent security review (`.claude/agents/security-reviewer.md`) on `security/`, `executor.py` and `tools/`.
-4. Phase 7:
+1. Run the full benchmark: `backend/.venv/bin/python benchmarks/run.py`. Add `--auto-approve` only if you accept auto-approval for the dev tasks.
+2. Follow-up security review: MCP output handling, episodic `to_prompt`, router retry bounds.
+3. Phase 7:
    - Benchmark harness with at least 20 tasks in `benchmarks/`, storing results in `benchmarks/results/`.
-   - Write `README.md` and `docs/development.md` (both missing).
    - Build the Docker images and test `docker compose up`.
-5. Run the frontend against the live backend (`cd frontend && npm run dev`) and fix any integration issues.
+4. Contract requests from sub-agents (see Known issues).
 
 ## How to resume
 ```bash
