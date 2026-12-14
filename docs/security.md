@@ -37,7 +37,42 @@ Every action produces these audit events: `action.requested`, `policy.decision` 
 - **Container (`deployment/sandbox`):** runs as an unprivileged user with dropped capabilities, read-only root filesystem, CPU and memory limits, a mounted workspace only, no host credentials, and an isolated browser profile. `AURA_SANDBOXED=true` lets arbitrary-code commands run without approval *inside* the container. Containers share the host kernel, so a kernel exploit escapes them.
 - **VM (recommended for untrusted workloads):** run the sandbox image inside a dedicated VM, for example a Lima or UTM Linux VM on macOS or Firecracker on Linux, so a container escape still lands in a disposable guest.
 - **Network:** commands get no network-specific isolation on a bare host. In Compose, the agent container can be attached to an egress-restricted network (see `deployment/`).
-- **Desktop control** on the host (`xdotool`) operates the real display. Use it only inside the sandbox's virtual X display.
+- **Desktop control** on Linux (`xdotool`) operates the real display. Use it only inside the sandbox's virtual X display. On macOS see "Host desktop control" below.
+
+## Host desktop control (macOS)
+The macOS backend (`backend/app/computer/desktop/macos.py`, tools in `backend/app/tools/desktop/`) drives the user's **real** Mac with Quartz CGEvents. It is built to fail closed.
+
+**Opt-in and honesty.**
+- Input (click, type, keys, scroll, drag, open app) is only advertised when **all** of these hold: the `macos` extra is installed, macOS reports the process as Accessibility-trusted (`AXIsProcessTrusted`), and the operator set `AURA_DESKTOP_HOST_CONTROL=true` (or `AURA_SANDBOXED=true`). Otherwise the capability is missing and the session raises `ComputerCapabilityUnsupported` with the exact fix (which app to grant, where in System Settings, or the opt-in).
+- Screenshots need Screen Recording (`CGPreflightScreenCaptureAccess`). The accessibility element tree needs Accessibility. Observation works without the opt-in.
+- Permissions are re-probed on every status call and before refusing an action, so a newly granted permission is picked up. A missing one is never faked.
+
+**Escalation (only ever adds SENSITIVE, which always needs a human).** The baseline for input is EXECUTE, which the default config auto-approves.
+- *Always, sandboxed or not:*
+  - the target's accessibility label looks outward-facing or destructive. This uses the browser vocabulary plus desktop words such as sign in, allow, trash, quit, shut down, lock screen, install, share and don't save. A generic OK/Yes/Continue/Save inside a dialog or sheet also counts;
+  - typing into a secure (password) field, text containing a newline, or `submit=true`;
+  - key chords that press Return/Enter, quit (cmd+q), close (cmd+w), delete (cmd+delete, cmd+shift+delete), force quit (cmd+option+esc), lock (ctrl+cmd+q), log out (cmd+shift+q) or open Spotlight (cmd+space);
+  - opening a protected app, or any app not on `AURA_DESKTOP_APP_ALLOWLIST`.
+- *Additionally on a non-sandboxed host:*
+  - **any** input while the frontmost app is terminal/shell-capable, scripting, an IDE with a terminal, or security-critical. That covers Terminal, iTerm2, Warp, Ghostty, kitty, Alacritty, WezTerm, Hyper, Tabby, Script Editor, Automator, Shortcuts, VS Code, Cursor, Windsurf, Zed, Xcode, JetBrains IDEs, System Settings, Keychain Access, Passwords, 1Password, Bitwarden, SecurityAgent and Touch ID prompts, Activity Monitor, Installer and Disk Utility. Typing into a terminal is arbitrary shell, so it can never bypass `CommandPolicy` silently;
+  - any input while the frontmost app cannot be determined;
+  - any input while the AURA dashboard itself is the focused window, so the agent can never approve its own requests;
+  - a click or drag at raw coordinates where neither a live accessibility hit-test nor the last observation identifies an element, a ref that isn't in the last observation, or typing when the focused element can't be identified;
+  - a hit-tested element owned by a protected app, such as an auth dialog floating over a browser;
+  - delete keys and any drag while Finder is frontmost.
+- **Time of check vs. time of use.** `permissions_for` records its reasons. `run()` re-assesses immediately before acting and **refuses** (`PermissionDenied`) if any new reason appeared, for example when a terminal came to the front while an approval was pending. An input tool that was never assessed by the policy engine refuses anything sensitive.
+
+**Failsafe corner.** Before every input action, and between chunks of long typing, scrolling and dragging, the session reads the pointer position. If the pointer is within 3 pt of the top-left corner (0,0), the action is aborted and the kill switch is engaged with the reason "macOS failsafe corner". Every later action is denied until the user releases the stop in the dashboard. AURA itself refuses to move the pointer into that corner.
+
+**Screen content is untrusted.** App names, window titles, element labels and visible text reach the model only inside `wrap_untrusted()` blocks. They are also scanned by the injection heuristics, which raise the approval bar. Secure-field values are never read.
+
+**Residual risks (honest limits).**
+- Label-based classification is heuristic. An unlabeled icon button that sends, pays or deletes is only caught if it is unidentifiable (fail safe) or sits in a protected app. Apps that misreport accessibility labels can defeat it.
+- The protected-app list is finite. Shell-capable apps not on it, such as a little-known terminal emulator or an app with an embedded console, get the baseline EXECUTE treatment, apart from Return and the label rules.
+- With host control on, input can do anything the logged-in user can do through the GUI, including saving files outside the workspace (PathGuard doesn't apply to GUI apps) and sending data through apps. Keep `AURA_DESKTOP_HOST_CONTROL` off unless you're watching, or use `AURA_AUTO_APPROVE_LEVELS='["READ"]'` to approve every input by hand.
+- The frontmost app is re-checked right before acting, but there is still a window of milliseconds between that check and the event being delivered.
+- Only the main display is captured and addressed.
+- Linux X11 input is not gated by `AURA_DESKTOP_HOST_CONTROL`. It is intended for the sandbox's virtual display.
 
 ## Command, git, MCP and memory hardening (2026-12-14 review)
 - **Argv path checks cover short-option clusters (SEC-1, critical, fixed).** `sort -uo/outside/file` and `sort -mo.git/config` used to bypass the workspace and `.git` checks, because only `arg[2:]` was examined. Every suffix of a short-option cluster is now checked. Regression tests: `tests/security/test_review_argv.py`.

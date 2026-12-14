@@ -54,6 +54,13 @@ class Settings(BaseSettings):
     max_output_bytes: int = 200_000
     allow_network_for_commands: bool = False
     browser_headless: bool = True
+    # Let AURA send real mouse/keyboard input to THIS machine's desktop (macOS). Off by default:
+    # without it (and without ``sandboxed``) desktop input capabilities are not advertised;
+    # screenshots/observation still work. Input always goes through policy and approvals.
+    desktop_host_control: bool = False
+    # Apps ``desktop_open_app`` may open without approval. Terminals, System Settings, password
+    # managers and other protected apps always need approval regardless of this list.
+    desktop_app_allowlist: list[str] = Field(default_factory=lambda: ["TextEdit", "Calculator", "Notes", "Preview"])
     browser_allowed_domains: list[str] = Field(default_factory=list)  # empty = all non-blocked
     browser_blocked_domains: list[str] = Field(default_factory=list)
 

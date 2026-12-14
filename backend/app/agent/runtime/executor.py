@@ -218,7 +218,9 @@ class ActionExecutor:
             return done("failed", error=err, permission_decision=perm_decision, permissions=decision.permissions)
 
         out = output.model_dump(mode="json")
-        screenshot_id = await self._store_screenshot(out, req.task_id)
+        screenshot_id = await self._store_screenshot(
+            out, req.task_id, source="desktop" if tool.spec.category == "desktop" else "browser"
+        )
 
         try:
             verification = await asyncio.wait_for(tool.verify(args, output, ctx), timeout=30)
@@ -246,13 +248,15 @@ class ActionExecutor:
             screenshot_id=screenshot_id,
         )
 
-    async def _store_screenshot(self, out: dict[str, Any], task_id: str | None) -> str | None:
+    async def _store_screenshot(
+        self, out: dict[str, Any], task_id: str | None, source: Literal["browser", "desktop"] = "browser"
+    ) -> str | None:
         b64 = out.pop("screenshot_b64", None)
         if not b64:
             return None
         try:
             raw = base64.b64decode(b64)
-            return await self.save_png(raw, task_id, source="browser")
+            return await self.save_png(raw, task_id, source=source)
         except Exception:
             log.warning("screenshot_store_failed", task_id=task_id, exc_info=True)
             return None

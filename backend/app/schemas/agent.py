@@ -48,6 +48,10 @@ class TaskOptions(BaseModel):
     skill_inputs: dict[str, Any] = Field(default_factory=dict)
     # Tools available to this task (None = all for the role). Set by delegation.
     allowed_tools: list[str] | None = None
+    # For child tasks created by delegation: the parent's subtask id this child works on.
+    # Lets a resumed parent find (and resume, or reuse the result of) the existing child
+    # instead of starting the work again.
+    parent_subtask_id: str | None = None
 
 
 class Subtask(BaseModel):
@@ -63,11 +67,16 @@ class Subtask(BaseModel):
     max_steps: int = Field(default=12, ge=1, le=100)
 
 
+MAX_SUBTASKS = 20
+
+
 class PlanDraft(BaseModel):
     """LLM output schema for strategic+tactical planning."""
 
     summary: str = Field(description="1-3 sentence strategy for achieving the objective")
-    subtasks: list[Subtask] = Field(min_length=1, max_length=20)
+    # Size bounds are enforced in the validator, not as JSON-schema minItems/maxItems: Gemini's
+    # structured output rejects this schema with maxItems ("too many states for serving", HTTP 400).
+    subtasks: list[Subtask] = Field(description="1-20 subtasks")
     assumptions: list[str] = Field(default_factory=list)
     missing_information: list[str] = Field(
         default_factory=list, description="Information needed from the user that cannot be safely assumed"
@@ -76,6 +85,8 @@ class PlanDraft(BaseModel):
     @field_validator("subtasks")
     @classmethod
     def _unique_ids(cls, v: list[Subtask]) -> list[Subtask]:
+        if not 1 <= len(v) <= MAX_SUBTASKS:
+            raise ValueError(f"a plan needs 1-{MAX_SUBTASKS} subtasks, got {len(v)}")
         ids = [s.id for s in v]
         if len(ids) != len(set(ids)):
             raise ValueError("subtask ids must be unique")

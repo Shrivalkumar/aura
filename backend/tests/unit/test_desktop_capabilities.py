@@ -29,10 +29,11 @@ def test_linux_with_display_without_xdotool(monkeypatch: pytest.MonkeyPatch) -> 
     assert not (INPUT_CAPS & caps) and "xdotool" in detail
 
 
-def test_macos_never_claims_input() -> None:
+def test_macos_without_pyobjc_never_claims_input() -> None:
+    # detect_capabilities is the fallback path used when the pyobjc backend is not installed
     caps, detail = detect_capabilities("darwin", {})
     assert not (INPUT_CAPS & caps)
-    assert "not implemented" in detail
+    assert "macos extra" in detail
 
 
 def test_key_translation() -> None:
@@ -49,7 +50,7 @@ async def test_current_host_session_is_honest() -> None:
             await s.click(x=1, y=1)
         with pytest.raises(CapabilityUnsupported):
             await s.type_text("hi")
-    if sys.platform == "darwin":
+    if sys.platform == "darwin":  # no settings => no AURA_DESKTOP_HOST_CONTROL opt-in => never input
         assert not (INPUT_CAPS & s.capabilities)
     ok, detail = await s.health()
     assert ok == s.available and detail

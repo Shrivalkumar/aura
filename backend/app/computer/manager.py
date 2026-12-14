@@ -60,8 +60,17 @@ def chromium_installed() -> tuple[bool, str]:
 
 
 class ComputerManager:
-    def __init__(self, settings: Settings, *, max_browser_sessions: int = 4, probe_ttl_s: float = 300.0) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        max_browser_sessions: int = 4,
+        probe_ttl_s: float = 300.0,
+        killswitch: Any = None,
+    ) -> None:
         self.settings = settings
+        # Engaged by the desktop failsafe corner (macOS); also makes desktop input refuse while engaged.
+        self.killswitch = killswitch
         self.max_browser_sessions = max_browser_sessions
         self.probe_ttl_s = probe_ttl_s
         self._browsers: dict[str, BrowserSession] = {}
@@ -71,6 +80,7 @@ class ComputerManager:
         self._desktop_checked = False
         self._desktop_detail = ""
         self._desktop_caps: list[str] = []
+        self._desktop_info: dict[str, Any] = {}
         self._probe: tuple[float, bool, str] | None = None  # (timestamp, available, detail)
 
     # ------------------------------------------------------------------ browser
@@ -166,10 +176,11 @@ class ComputerManager:
         if not self._desktop_checked:
             from app.computer.desktop.session import DesktopSession
 
-            session = DesktopSession()
+            session = DesktopSession(settings=self.settings, killswitch=self.killswitch)
             self._desktop = session if session.available else None
             self._desktop_detail = session.detail
             self._desktop_caps = sorted(session.capabilities)
+            self._desktop_info = session.status_info()
             self._desktop_checked = True
         return self._desktop
 
@@ -182,7 +193,11 @@ class ComputerManager:
             b_ok, b_detail = self._probe[1], self._probe[2]
         else:
             b_ok, b_detail = chromium_installed()
-        self.desktop()
+        desk = self.desktop()
+        if desk is not None:  # re-probe: OS permissions can be granted while AURA runs
+            self._desktop_info = desk.status_info()
+            self._desktop_detail = desk.detail
+            self._desktop_caps = sorted(desk.capabilities)
         return {
             "browser": {
                 "available": b_ok,
@@ -195,6 +210,7 @@ class ComputerManager:
                 "available": self._desktop is not None,
                 "detail": self._desktop_detail,
                 "capabilities": self._desktop_caps,
+                **self._desktop_info,
             },
         }
 

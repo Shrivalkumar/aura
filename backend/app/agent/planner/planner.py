@@ -45,7 +45,11 @@ class Planner:
         *,
         task_id: str | None,
         extra: str = "",
+        delegate: bool = False,
+        parallel: bool = False,
     ) -> Plan:
+        if delegate:
+            extra = f"{extra}\n{prompts.delegation_instructions(environment, parallel)}"
         draft, _ = await self.llm.generate_structured(
             Purpose.PLANNING,
             self._messages(prompts.planning_prompt(objective, environment, tools, memory_context, extra)),
@@ -55,6 +59,13 @@ class Planner:
         plan = Plan(**draft.model_dump())
         if plan.has_cycle():
             raise InvalidModelOutput("plan has cyclic dependencies")
+        allowed_roles = set(prompts.DELEGATION_ROLES) if delegate else set()
+        if environment != "browser":
+            allowed_roles -= {"research", "browser"}
+        for s in plan.subtasks:
+            # Unknown / unavailable roles (or delegation off) fall back to the coordinating agent.
+            role = (s.assigned_agent or "").strip().lower() or None
+            s.assigned_agent = role if role in allowed_roles else None
         return plan
 
     async def replan(
@@ -68,13 +79,24 @@ class Planner:
         progress: str,
         *,
         task_id: str | None,
+        delegate: bool = False,
+        parallel: bool = False,
     ) -> Plan:
         extra = (
             f"A previous plan (v{old.version}) must be revised.\nREASON: {reason}\n"
             f"PROGRESS SO FAR (keep completed work; do not redo it):\n{progress}\n"
             f"PREVIOUS PLAN:\n{plan_text(old)}"
         )
-        new = await self.make_plan(objective, environment, tools, memory_context, task_id=task_id, extra=extra)
+        new = await self.make_plan(
+            objective,
+            environment,
+            tools,
+            memory_context,
+            task_id=task_id,
+            extra=extra,
+            delegate=delegate,
+            parallel=parallel,
+        )
         new.version = old.version + 1
         # Carry over completion state for subtasks with identical titles.
         done_titles = {s.title.strip().lower() for s in old.subtasks if s.status == "done"}
@@ -136,5 +158,6 @@ def plan_text(plan: Plan) -> str:
     out = [f"(v{plan.version}) {plan.summary}"]
     for s in plan.subtasks:
         dep = f" after {','.join(s.depends_on)}" if s.depends_on else ""
-        out.append(f"[{s.status}] {s.id}: {s.title}{dep}")
+        who = f" (delegated to {s.assigned_agent})" if s.assigned_agent and s.assigned_agent != "main" else ""
+        out.append(f"[{s.status}] {s.id}: {s.title}{dep}{who}")
     return "\n".join(out)

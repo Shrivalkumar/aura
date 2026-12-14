@@ -40,3 +40,17 @@ def test_manager_desktop_status_is_honest(settings: Settings) -> None:
         assert sorted(d.capabilities) == st["capabilities"]
     if sys.platform == "darwin":
         assert not (INPUT_CAPS & set(st["capabilities"]))
+
+
+def test_manager_reports_macos_permissions(settings: Settings) -> None:
+    from app.computer.desktop.macos import pyobjc_available
+
+    if sys.platform != "darwin" or not pyobjc_available():
+        pytest.skip("macOS with the macos extra only")
+    st = ComputerManager(settings).status()["desktop"]
+    assert st["platform"] == "macos"
+    assert isinstance(st["accessibility"], bool) and isinstance(st["screen_recording"], bool)
+    assert st["host_control"] is False  # default: no host input
+    assert not (INPUT_CAPS & set(st["capabilities"]))
+    if not st["screen_recording"]:
+        assert "Screen Recording" in st["detail"]

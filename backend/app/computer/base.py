@@ -53,6 +53,45 @@ class Screenshot(BaseModel):
     source: Literal["browser", "desktop"]
 
 
+class DisplayGeometry(BaseModel):
+    """How model-facing coordinates map to the host's input coordinates.
+
+    Model-facing coordinates (element bboxes, click x/y) are always in the pixel space
+    of the screenshot the model saw (``image_width`` x ``image_height``). Input events
+    on macOS use points (``width_pt`` x ``height_pt``); on Retina displays one point is
+    ``backing_scale`` physical pixels. With no screenshot, image space equals points.
+    """
+
+    width_pt: float
+    height_pt: float
+    backing_scale: float = 1.0
+    image_width: int | None = None
+    image_height: int | None = None
+
+    @property
+    def image_to_points(self) -> tuple[float, float]:
+        """Multipliers converting screenshot pixels to points (x, y)."""
+        if not self.image_width or not self.image_height:
+            return (1.0, 1.0)
+        return (self.width_pt / self.image_width, self.height_pt / self.image_height)
+
+    def to_points(self, x: float, y: float) -> tuple[float, float]:
+        sx, sy = self.image_to_points
+        return (x * sx, y * sy)
+
+    def to_image(self, x: float, y: float) -> tuple[float, float]:
+        sx, sy = self.image_to_points
+        return (x / sx, y / sy)
+
+    def describe(self) -> str:
+        if self.image_width and self.image_height:
+            return (
+                f"coordinates are pixels of the {self.image_width}x{self.image_height} screenshot "
+                f"(screen {self.width_pt:.0f}x{self.height_pt:.0f} pt, backing scale {self.backing_scale:g})"
+            )
+        return f"coordinates are screen points ({self.width_pt:.0f}x{self.height_pt:.0f}); no screenshot available"
+
+
 class Observation(BaseModel):
     """Snapshot of the environment state used by the planner and verifier."""
 
@@ -67,6 +106,7 @@ class Observation(BaseModel):
     screenshot_id: str | None = None
     fingerprint: str = ""  # hash of salient state, for change detection
     perception_layers: list[str] = Field(default_factory=list)  # which layers produced this
+    display: DisplayGeometry | None = None  # desktop only: coordinate space of elements / clicks
     warnings: list[str] = Field(default_factory=list)
 
 

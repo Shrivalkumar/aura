@@ -298,11 +298,11 @@ async def test_retry_after_over_cap_skips_to_next_provider_and_cools_down(two: C
     out = await h.router.generate(Purpose.GENERAL, USER)
     assert out.text == "from b"
     assert h.sleeps == []  # never sleeps longer than the cap
-    assert h.router.cooldown_remaining("a") == pytest.approx(60.0)
-    # Next call skips the cooling-down provider entirely.
+    assert h.router.cooldown_remaining("a/a1") == pytest.approx(60.0)  # per-model quota
+    # Next call skips the cooling-down model entirely.
     await h.router.generate(Purpose.GENERAL, USER)
     assert len(prov(h, "a").calls) == 1
-    assert "a" in h.router.cooldowns()
+    assert "a/a1" in h.router.cooldowns()
     # After the cooldown expires, provider a is used again.
     h.now += 61
     await h.router.generate(Purpose.GENERAL, USER)
@@ -314,7 +314,7 @@ async def test_circuit_breaker_after_exhausted_rate_limits(two: Callable[..., Ha
     out = await h.router.generate(Purpose.GENERAL, USER)
     assert out.text == "b1"
     assert len(prov(h, "a").calls) == 3
-    assert h.router.cooldown_remaining("a") == pytest.approx(30.0)
+    assert h.router.cooldown_remaining("a/a1") == pytest.approx(30.0)
     await h.router.generate(Purpose.GENERAL, USER)
     assert len(prov(h, "a").calls) == 3  # breaker open
 
@@ -481,3 +481,31 @@ async def test_no_provider_error_never_contains_keys() -> None:
     assert key not in str(ei.value) and key not in repr(ei.value) and key not in json.dumps(ei.value.to_dict())
     assert key not in json.dumps(registry.status())
     await registry.aclose()
+
+
+async def test_rate_limit_on_one_model_does_not_block_other_models_of_same_provider() -> None:
+    """Gemini-style per-model quotas: a 429 on one model must not skip a sibling model."""
+    a = FakeProvider(
+        "a",
+        [model("a", "big", tier="strong"), model("a", "lite")],
+        [RateLimited("429 quota for big"), resp("from lite")],
+    )
+    cat = make_catalog({p.value: [("a", "big"), ("a", "lite")] for p in Purpose})
+    h = Harness([a], cat, max_retries=0)
+    out = await h.router.generate(Purpose.GENERAL, USER)
+    assert out.text == "from lite"
+    assert h.router.cooldown_remaining("a/big") > 0
+    assert h.router.cooldown_remaining("a") == 0
+
+
+async def test_account_wide_daily_cap_cools_down_whole_provider() -> None:
+    a = FakeProvider(
+        "a", [model("a", "m1"), model("a", "m2")], [RateLimited("Rate limit exceeded: free-models-per-day")]
+    )
+    b = FakeProvider("b", [model("b", "b1")], [resp("from b")])
+    cat = make_catalog({p.value: [("a", "m1"), ("a", "m2"), ("b", "b1")] for p in Purpose})
+    h = Harness([a, b], cat, max_retries=0)
+    out = await h.router.generate(Purpose.GENERAL, USER)
+    assert out.text == "from b"
+    assert len(a.calls) == 1  # m2 skipped: the whole account is capped
+    assert h.router.cooldown_remaining("a") > 0

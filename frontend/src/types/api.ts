@@ -52,12 +52,24 @@ export interface ComputerAvailability {
   detail: string;
 }
 
+/** Desktop availability; the macOS backend adds permission state (all optional for other hosts). */
+export interface DesktopAvailability extends ComputerAvailability {
+  capabilities?: string[];
+  platform?: string;
+  host_control?: boolean;
+  sandboxed?: boolean;
+  accessibility?: boolean;
+  screen_recording?: boolean;
+  responsible_app?: string | null;
+  python?: string;
+}
+
 export interface SystemStatus {
   version: string;
   killswitch: Killswitch;
   providers: ProviderStatus[];
   tools: { count: number; categories: Record<string, number> };
-  computer: { browser: ComputerAvailability; desktop: ComputerAvailability };
+  computer: { browser: ComputerAvailability; desktop: DesktopAvailability };
   memory: { backend: "sqlite-vector" | "qdrant" | "lexical"; embeddings: boolean; detail: string };
   sandboxed: boolean;
   workspace_dirs: string[];

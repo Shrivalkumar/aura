@@ -106,6 +106,14 @@ class CallRecord(BaseModel):
 OnCall = Callable[[CallRecord], Awaitable[None]]
 
 
+_ACCOUNT_WIDE_MARKERS = ("per-day", "per day", "daily", "free-models-per", "credits", "billing")
+
+
+def _is_account_wide_limit(exc: LLMError) -> bool:
+    text = (exc.message or "").lower()
+    return any(m in text for m in _ACCOUNT_WIDE_MARKERS)
+
+
 @dataclass(frozen=True)
 class Candidate:
     provider: str
@@ -242,7 +250,7 @@ class LLMRouter:
         current = self._cooldowns.get(provider)
         if current is None or current[0] < until:
             self._cooldowns[provider] = (until, reason)
-        log.warning("llm_provider_cooldown", provider=provider, seconds=round(seconds, 1), reason=reason)
+        log.warning("llm_cooldown", target=provider, seconds=round(seconds, 1), reason=reason)
 
     def _backoff(self, attempt: int) -> float:
         delay = min(self.max_backoff_s, self.backoff_base_s * (2**attempt))
@@ -296,6 +304,10 @@ class LLMRouter:
             remaining = self.cooldown_remaining(cand.provider)
             if remaining > 0:
                 failures.append(f"{label}: skipped (provider cooling down {remaining:.0f}s)")
+                continue
+            remaining = self.cooldown_remaining(label)
+            if remaining > 0:
+                failures.append(f"{label}: skipped (model cooling down {remaining:.0f}s)")
                 continue
             provider = self.registry.get(cand.provider)
             state = _AttemptState(supports_repair=supports_repair)
@@ -381,13 +393,17 @@ class LLMRouter:
         """Return seconds to wait before retrying the same candidate, or None to fall back."""
         can_retry = attempt < self.max_retries
         if isinstance(exc, RateLimited):
+            # Quotas are usually per model (e.g. Gemini), so cool down only this model and let the next
+            # candidate from the same provider be tried. Account-wide caps (e.g. a provider's daily free
+            # quota) cool down the whole provider.
+            key = cand.provider if _is_account_wide_limit(exc) else f"{cand.provider}/{cand.model.id}"
             ra = exc.retry_after_s
             if ra is not None and ra > self.max_backoff_s:
-                self._open_cooldown(cand.provider, ra, f"rate limited (retry-after {ra:.0f}s)")
+                self._open_cooldown(key, ra, f"rate limited (retry-after {ra:.0f}s)")
                 return None
             if can_retry:
                 return min(self.max_backoff_s, ra + self._rng() * 0.25) if ra is not None else self._backoff(attempt)
-            self._open_cooldown(cand.provider, max(ra or 0.0, self.rate_limit_cooldown_s), "rate limited")
+            self._open_cooldown(key, max(ra or 0.0, self.rate_limit_cooldown_s), "rate limited")
             return None
         if isinstance(exc, AuthenticationFailed) or exc.code in _PROVIDER_WIDE_ERRORS:
             self._open_cooldown(cand.provider, self.auth_cooldown_s, exc.code)

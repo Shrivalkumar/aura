@@ -24,6 +24,12 @@ dependencies = [
 perception = ["mss>=9.0", "rapidocr-onnxruntime>=1.3"]
 qdrant = ["qdrant-client>=1.11"]
 mcp = ["mcp>=1.0"]
+# macOS desktop control (Quartz CGEvent input, Accessibility API perception, NSWorkspace).
+macos = [
+  "pyobjc-framework-Quartz>=10.3; sys_platform == 'darwin'",
+  "pyobjc-framework-ApplicationServices>=10.3; sys_platform == 'darwin'",
+  "pyobjc-framework-Cocoa>=10.3; sys_platform == 'darwin'",
+]
 # Optional tracing export (AURA_OTEL_ENABLED=true). Without it, tracing is a no-op.
 otel = [
   "opentelemetry-sdk>=1.30",
@@ -51,6 +57,7 @@ markers = [
   "browser: requires Playwright Chromium",
   "live_llm: requires a real provider API key (skipped otherwise)",
   "e2e: end-to-end scenario",
+  "macos_live: drives the real macOS desktop (skipped unless AURA_MACOS_LIVE=1)",
 ]
 filterwarnings = ["ignore::DeprecationWarning:websockets.*"]
 

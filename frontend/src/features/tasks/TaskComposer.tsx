@@ -6,6 +6,7 @@ import { ErrorState } from "../../components/States";
 import { useCreateTask, useSystemStatus } from "../../hooks/useApi";
 import type { Environment, TaskOptions } from "../../types/api";
 import { cn } from "../../lib/cn";
+import { summarizeDesktop } from "../system/desktopStatus";
 
 const EXAMPLES = [
   "Open https://example.com and report the main heading and the first link's destination",
@@ -31,6 +32,7 @@ export function TaskComposer() {
   const [delegate, setDelegate] = useState(false);
 
   const engaged = sys.data?.killswitch?.engaged === true;
+  const desktopHints = summarizeDesktop(sys.data?.computer?.desktop).hints;
   const envAvail = (e: Environment) =>
     e === "none" ? true : e === "browser" ? sys.data?.computer?.browser?.available : sys.data?.computer?.desktop?.available;
 
@@ -136,6 +138,14 @@ export function TaskComposer() {
           </Button>
         </div>
       </div>
+      {env === "desktop" && desktopHints.length > 0 && (
+        <div className="border-t border-line px-3 py-2 text-[11px] leading-snug text-warn" role="note">
+          Desktop is limited: {desktopHints[0]}
+          {desktopHints.length > 1 && <span className="text-muted"> (+{desktopHints.length - 1} more on the System card)</span>}
+          {" "}Input on this machine always passes policy; risky actions (Return, terminals, send/delete) need your approval. Move the
+          pointer to the top-left screen corner to trigger the emergency stop.
+        </div>
+      )}
       {create.error ? (
         <div className="px-3 pb-3">
           <ErrorState compact error={create.error} title="Could not start the task" />

@@ -9,7 +9,7 @@ backend/app/
   llm/            base contract, providers/, registry, router, catalog.yaml
   computer/       browser/ (Playwright), desktop/, manager.py
   perception/     screenshots, ocr, grounding, accessibility, diff, engine
-  tools/          base + registry; filesystem/, terminal/, development/, browser/, mcp/
+  tools/          base + registry; filesystem/, terminal/, development/, browser/, desktop/, mcp/
   memory/         store, retrieval/, working/, episodic/
   skills/         models, store, runner, proposer, matching, builtin/*.yaml
   security/       permissions, policy, approvals, audit, sandbox, killswitch, injection
@@ -28,6 +28,21 @@ cd backend
 .venv/bin/alembic revision --autogenerate -m "describe change"   # after editing database/models.py
 .venv/bin/alembic upgrade head
 ```
+
+## macOS desktop control (optional)
+AURA can observe, and if you opt in, operate this Mac. Setup:
+1. Install the extra: `cd backend && .venv/bin/pip install -e ".[macos]"` (pyobjc Quartz, ApplicationServices and Cocoa).
+2. Grant permissions to the app that **launches** AURA. macOS attributes them to the responsible app, usually your terminal (Terminal, iTerm2, VS Code…), not to `python`. `GET /api/system/status` → `computer.desktop.responsible_app` and the dashboard's System card show which app that is.
+   - **System Settings → Privacy & Security → Accessibility:** click **+**, add the terminal app (for example `/System/Applications/Utilities/Terminal.app`), and switch it on. This is needed for the element tree and for any input.
+   - **System Settings → Privacy & Security → Screen Recording** (called "Screen & System Audio Recording" on recent macOS): add the same app and switch it on. This is needed for screenshots.
+   - If the terminal doesn't work out, add the Python binary itself. Its path is in `computer.desktop.python`, for example `/Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12`.
+   - **Quit and reopen the terminal, then restart AURA.** Screen Recording in particular only applies to newly started processes.
+3. Opt in to input: set `AURA_DESKTOP_HOST_CONTROL=true` in `.env` and restart. Without it, AURA can only observe (screenshot, element tree, window list). Optionally adjust `AURA_DESKTOP_APP_ALLOWLIST`.
+4. Choose the **Desktop** environment for a task.
+   - Expect approval prompts for Return, terminals, System Settings, password fields, send/delete/buy-like buttons, and clicks at points with no identifiable element.
+   - **Failsafe:** move the pointer into the top-left screen corner (0,0). The current input action aborts and the emergency stop engages. Release it on the Safety page.
+
+Tests: `tests/unit/test_macos_desktop.py` and `tests/security/test_desktop_escalation.py` mock Quartz and AX. `tests/integration/test_macos_live.py` (marker `macos_live`) only runs with `AURA_MACOS_LIVE=1`. Its input test types into a new TextEdit document, so run it only when you aren't using the machine.
 
 ## Adding a tool
 1. Subclass `app.tools.base.Tool`. Define:

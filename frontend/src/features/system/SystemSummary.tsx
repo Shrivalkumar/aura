@@ -5,6 +5,7 @@ import { ErrorState, LoadingState } from "../../components/States";
 import { useHealth, useSystemStatus } from "../../hooks/useApi";
 import { arr, obj } from "../../lib/safe";
 import type { ProviderStatus } from "../../types/api";
+import { summarizeDesktop } from "./desktopStatus";
 
 function Row({ label, tone, value, to }: { label: string; tone: Tone; value: string; to?: string }) {
   const content = (
@@ -49,6 +50,7 @@ export function SystemSummary() {
             const ks = s.killswitch;
             const checks = obj(health.data?.checks);
             const failedChecks = Object.entries(checks).filter(([, c]) => obj(c).ok === false);
+            const desktop = summarizeDesktop(s.computer?.desktop);
             return (
               <div className="divide-y divide-line">
                 <div className="pb-1">
@@ -86,11 +88,14 @@ export function SystemSummary() {
                     tone={s.computer?.browser?.available ? "ok" : "warn"}
                     value={s.computer?.browser?.available ? "available" : s.computer?.browser?.detail || "unavailable"}
                   />
-                  <Row
-                    label="Desktop"
-                    tone={s.computer?.desktop?.available ? "ok" : "neutral"}
-                    value={s.computer?.desktop?.available ? "available" : s.computer?.desktop?.detail || "unavailable"}
-                  />
+                  <Row label="Desktop" tone={desktop.tone} value={desktop.value} />
+                  {desktop.hints.length > 0 && (
+                    <ul className="mb-1 ml-5 list-disc space-y-0.5 px-1 text-[11px] leading-snug text-muted" aria-label="Desktop setup">
+                      {desktop.hints.map((h) => (
+                        <li key={h}>{h}</li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
                 <div className="pt-1">
                   <Row

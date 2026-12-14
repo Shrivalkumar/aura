@@ -96,22 +96,54 @@ sequenceDiagram
 - The task lifecycle is an explicit state machine (`agent/state/machine.py`): `pending → planning → running ⇄ waiting_approval / paused → completed | failed | cancelled`, plus `interrupted`.
 - After every step a checkpoint stores the plan, a working-memory snapshot, failure counters and evidence.
 - On startup, tasks that were active are marked `interrupted`. Steps that were mid-flight are marked failed with *outcome unknown*, and on resume the planner is told to check the state before repeating them. Non-idempotent actions are never blindly replayed.
+- On resume, `_reconcile_after_restart` rebuilds each subtask's action history from the step rows, including steps newer than the last checkpoint, so the planner sees what was already done. Replaying a non-idempotent action whose outcome is unknown, with identical arguments, is refused until another action has succeeded. A task that crashed before its first checkpoint still resumes from its stored plan.
+- Step error codes: `interrupted` (outcome unknown), `stopped_before_run` (cancelled or paused before the tool ran), `delegation_stopped` (a child was cancelled).
+- When **every** model candidate fails with a rate-limit, unavailable or timeout error, planning, action, verify and replan calls wait and retry a bounded number of times (20 s, then 45 s) before failing the task.
 
 ### Multi-agent delegation (optional, `options.delegate`)
 Plan subtasks can carry an `assigned_agent` role: research, coding, browser, data_analysis, verification or reporting. Each delegated subtask runs as a **child task** with role-specific tool subsets (the verification role gets read-only tools). Children share the same executor, policy and audit trail. Execution is sequential by default; with `options.parallel`, only subtasks whose dependencies are satisfied run concurrently, each in its own browser session.
+- The planning prompt lists the roles only when `delegate=true`. Unknown roles fall back to the coordinator, so a child never gets every tool.
+- Delegation is re-checked every loop iteration, so subtasks unblocked later or added by a replan are delegated too.
+- Delegate steps end `succeeded` or `failed` with `child_task_id`. The parent verifies from the children's real tool results, not only their summaries.
+- A child records `parent_subtask_id`. Resuming a parent resumes its interrupted child, or reuses the child's result, instead of redoing the work. Pause and resume pass down to running children.
 
 ## Engines
 
 | Module | Responsibility | Key types |
 |---|---|---|
 | `llm/` | Provider-independent model access, capability routing, retries and fallback, usage tracking | `LLMProvider`, `ModelInfo`, `LLMRouter`, `catalog.yaml` |
-| `computer/` | Environment sessions: Playwright browser, desktop (mss + xdotool on X11) | `ComputerSession`, `ComputerManager`, `Observation` |
+| `computer/` | Environment sessions: Playwright browser, desktop (macOS: Quartz CGEvent + Accessibility API via pyobjc; Linux X11: mss + xdotool) | `ComputerSession`, `ComputerManager`, `Observation`, `DisplayGeometry` |
 | `perception/` | Layered perception (a11y/DOM → OCR → optional VLM), grounding, before/after diff | `PerceptionEngine`, `find_element`, `diff` |
 | `tools/` | Typed, permission-annotated capabilities | `Tool`, `ToolSpec`, `ToolRegistry` |
 | `security/` | Permissions, policy, approvals, audit, sandbox, kill switch, injection defenses | `PolicyEngine`, `PathGuard`, `CommandPolicy` |
 | `memory/` | Working, episodic and semantic/preference memory with provenance and conflict handling | `MemoryStore`, `WorkingMemory` |
 | `skills/` | Reusable validated workflows; proposal from demonstrations; validation before trust (builtins included: they install as `proposed` and become `validated` only by passing a real run) | `SkillDefinition`, `SkillRunner`, `validate_skill` |
 | `agent/` | Planner, runtime loop, executor, recovery, delegation | `TaskRunner`, `TaskManager`, `ActionExecutor` |
+
+### macOS desktop backend
+`computer/desktop/session.py::DesktopSession` picks a backend per host. On macOS with the `macos` extra it delegates to `computer/desktop/macos.py`:
+- **`MacHost`** is a thin protocol over OS primitives, implemented by **`PyObjCHost`**:
+  - permission probes: `AXIsProcessTrusted`, `CGPreflightScreenCaptureAccess`;
+  - cursor and display geometry: `CGEventGetLocation`, `CGDisplayBounds`, pixel width for the backing scale;
+  - frontmost app: AX `AXFocusedApplication`, then the front layer-0 window from `CGWindowListCopyWindowInfo`, then `NSWorkspace`;
+  - screenshots: mss, or `screencapture -x -m` via argv;
+  - a bounded BFS over the focused window's AX tree plus the top-level menu bar (≤400 nodes, depth ≤30, a 1.5 s budget, a 0.25 s messaging timeout per element);
+  - raw CGEvents for mouse, scroll wheel (pixel units), keys with modifier flags, and unicode strings.
+
+  Tests replace it with a fake (`tests/macos_fakes.py`).
+- **`MacDesktop`** holds the logic:
+  - capability honesty (permissions plus the `AURA_DESKTOP_HOST_CONTROL` opt-in);
+  - element refs `e1..eN` mapped to AX frames. Clicks go to the frame center; frameless elements use `AXPress`;
+  - the failsafe corner;
+  - input sequences.
+- **Coordinates.** Everything the model sees (element bboxes, click x/y, scroll distances) is in the pixel space of the latest screenshot. Retina captures are downscaled to point resolution, and `Observation.display` (`DisplayGeometry`) records the screen size in points, the backing scale and the image size. `to_points()` converts every model coordinate before a CGEvent is posted, so a downscaled screenshot still lands correctly.
+- **Tools** (`tools/desktop/`):
+  - `desktop_observe` and `desktop_screenshot` (READ);
+  - `desktop_click`, `desktop_type`, `desktop_press_keys`, `desktop_scroll`, `desktop_drag` and `desktop_open_app` (EXECUTE, escalating per call through `tools/desktop/risk.py`; see `docs/security.md`).
+
+  They reach the session via `ctx.computer.desktop()` and run only through the `ActionExecutor`. The runtime offers them only for tasks with `environment="desktop"`.
+- **Observation.** `agent/runtime/observer.py` renders the coordinate space and warnings as trusted metadata. Everything read from the screen goes inside one `wrap_untrusted` block: app name, window titles, elements with positions, and text.
+- **Status.** `ComputerManager.status()["desktop"]` includes `platform`, `accessibility`, `screen_recording`, `host_control`, `responsible_app` and `python`. The dashboard turns these into setup hints.
 
 ## Persistence
 - **SQL** (SQLite in development, PostgreSQL in Compose and production): tasks, steps (the execution audit), checkpoints, approvals, audit log, LLM calls, memories, skills and screenshot metadata. The schema is managed by Alembic, and migrations run automatically on startup.

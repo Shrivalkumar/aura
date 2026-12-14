@@ -211,7 +211,7 @@ def build_container(settings: Settings, *, llm_override: Any = None) -> Containe
     try:
         from app.computer.manager import ComputerManager
 
-        computer = ComputerManager(settings)
+        computer = ComputerManager(settings, killswitch=killswitch)
     except Exception as e:
         errors["computer"] = f"{type(e).__name__}: {e}"
         log.error("computer_init_failed", exc_info=True)
@@ -223,11 +223,12 @@ def build_container(settings: Settings, *, llm_override: Any = None) -> Containe
         ("terminal", "app.tools.terminal", "build_terminal_tools"),
         ("development", "app.tools.development", "build_development_tools"),
         ("browser", "app.tools.browser", "build_browser_tools"),
+        ("desktop", "app.tools.desktop", "build_desktop_tools"),
     ]
     import importlib
 
     for name, module, fn in builders:
-        if name == "browser" and computer is None:
+        if name in ("browser", "desktop") and computer is None:
             continue
         try:
             registry.register_many(getattr(importlib.import_module(module), fn)())

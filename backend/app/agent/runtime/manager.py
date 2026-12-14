@@ -63,14 +63,19 @@ class TaskManager:
         self._start(row.id)
         return row.id
 
-    def _start(self, task_id: str) -> None:
+    def _start(self, task_id: str, role: str = "main", is_child: bool = False) -> None:
         gate = PauseGate()
         self._gates[task_id] = gate
-        self._tasks[task_id] = asyncio.create_task(self._run(task_id, gate), name=f"task:{task_id}")
+        self._tasks[task_id] = asyncio.create_task(self._run(task_id, gate, role, is_child), name=f"task:{task_id}")
 
-    async def _run(self, task_id: str, gate: PauseGate, role: str = "main") -> TaskResult | None:
+    async def _run(
+        self, task_id: str, gate: PauseGate, role: str = "main", is_child: bool = False
+    ) -> TaskResult | None:
         async with self._sem:
-            runner = self.runner_factory(task_id=task_id, gate=gate, role=role, child_runner=self.run_child)
+            # A child resumed on its own keeps its specialist role and never delegates further.
+            runner = self.runner_factory(
+                task_id=task_id, gate=gate, role=role, child_runner=None if is_child else self.run_child
+            )
             self._runners[task_id] = runner
             try:
                 return await self._traced_run(runner, task_id, role)
@@ -101,6 +106,17 @@ class TaskManager:
             return result
 
     async def run_child(self, parent_id: str, subtask: Subtask, role: str) -> TaskResult:
+        """Run ``subtask`` of ``parent_id`` as a specialist child task and return its result.
+
+        Idempotent per (parent, subtask): when the parent is resumed after a restart, an existing child is
+        resumed from its own checkpoint (interrupted/paused), or its recorded result is reused (finished),
+        so work a child already did is never started again from scratch.
+        """
+        existing = await self.repo.find_child(parent_id, subtask.id)
+        if existing is not None:
+            reused = await self._reuse_child(existing)
+            if reused is not None:
+                return reused
         parent = await self.repo.get(parent_id)
         popts = TaskOptions(**(parent.options or {}))
         spec = ROLES.get(role)
@@ -111,6 +127,7 @@ class TaskManager:
             environment=env,
             max_steps=min(subtask.max_steps * 2, popts.max_steps or 60),  # type: ignore[arg-type]
             allowed_tools=tools_for_role(self._registry_for_roles(), role),
+            parent_subtask_id=subtask.id,
         )
         objective = (
             f"{subtask.title}. {subtask.description}\n"
@@ -118,19 +135,47 @@ class TaskManager:
             f"(Part of the larger objective: {parent.objective})"
         )
         child = await self.repo.create(objective, opts.model_dump(mode="json"), parent_id=parent_id, agent_role=role)
+        return await self._run_child_task(child.id, parent_id, role)
+
+    async def _reuse_child(self, child: Any) -> TaskResult | None:
+        """Result for an existing child, resuming it if needed; ``None`` means start a fresh child."""
+        status = child.status
+        if self.is_running(child.id):
+            res = await self._tasks[child.id]
+            return res if res is not None else self._stored_result(await self.repo.get(child.id))
+        if status in (TaskStatus.INTERRUPTED.value, TaskStatus.PAUSED.value):
+            await self.repo.set_status(child.id, TaskStatus.RUNNING)
+            log.info("child_task_resumed", task_id=child.id, parent_id=child.parent_id)
+            return await self._run_child_task(child.id, child.parent_id, child.agent_role or "main")
+        if status in {s.value for s in TERMINAL_STATUSES}:
+            if status == TaskStatus.FAILED.value and (child.error or {}).get("code") == "interrupted_before_start":
+                return None  # it never did anything; start a new child
+            return self._stored_result(child)
+        return None
+
+    @staticmethod
+    def _stored_result(row: Any) -> TaskResult:
+        if row.result:
+            return TaskResult(**{k: v for k, v in row.result.items() if k in TaskResult.model_fields})
+        return TaskResult(success=False, summary=f"child task ended {row.status} without a result")
+
+    async def _run_child_task(self, child_id: str, parent_id: str, role: str) -> TaskResult:
         gate = PauseGate()
-        self._gates[child.id] = gate
-        t = asyncio.create_task(self._run_unbounded(child.id, gate, role), name=f"task:{child.id}")
-        self._tasks[child.id] = t
+        parent_gate = self._gates.get(parent_id)
+        if parent_gate is not None and parent_gate.paused:
+            gate.pause()
+        self._gates[child_id] = gate
+        t = asyncio.create_task(self._run_unbounded(child_id, gate, role), name=f"task:{child_id}")
+        self._tasks[child_id] = t
         res = await t
         if res is None:
-            row = await self.repo.get(child.id)
-            return TaskResult(**row.result) if row.result else TaskResult(success=False, summary="child task failed")
+            return self._stored_result(await self.repo.get(child_id))
         return res  # type: ignore[no-any-return]
 
     async def _run_unbounded(self, task_id: str, gate: PauseGate, role: str) -> TaskResult | None:
         """Children don't take a concurrency slot (the parent holds one) to avoid deadlock."""
         runner = self.runner_factory(task_id=task_id, gate=gate, role=role, child_runner=None)
+        self._runners[task_id] = runner
         try:
             return await self._traced_run(runner, task_id, role)
         except TimeoutError:
@@ -142,6 +187,7 @@ class TaskManager:
             log.error("child_task_crashed", task_id=task_id, exc_info=True)
             await self._safe_fail(task_id, "internal_error", f"{type(e).__name__}: {e}"[:500])
         finally:
+            self._runners.pop(task_id, None)
             if self.computer is not None:
                 try:
                     await self.computer.release(task_id)
@@ -201,10 +247,20 @@ class TaskManager:
     async def pause(self, task_id: str) -> None:
         if not self.is_running(task_id):
             raise ConflictError("task is not running")
+        await self._pause_one(task_id)
+        # A coordinator waiting on delegated children is paused together with them.
+        for cid in await self._running_children(task_id):
+            await self._pause_one(cid)
+
+    async def _pause_one(self, task_id: str) -> None:
         self._gates[task_id].pause()
         row = await self.repo.get(task_id)
         if row.status in (TaskStatus.RUNNING.value, TaskStatus.PLANNING.value, TaskStatus.WAITING_APPROVAL.value):
             await self.repo.set_status(task_id, TaskStatus.PAUSED)
+
+    async def _running_children(self, task_id: str) -> list[str]:
+        children, _ = await self.repo.list(parent_id=task_id, limit=100)
+        return [c.id for c in children if self.is_running(c.id) and c.id in self._gates]
 
     async def resume(self, task_id: str, message: str | None = None) -> None:
         if self.killswitch.engaged:
@@ -214,13 +270,14 @@ class TaskManager:
         if message and runner is not None:
             runner.user_messages.append(message[:2000])
         if self.is_running(task_id):
-            if row.status == TaskStatus.PAUSED.value:
-                await self.repo.set_status(task_id, TaskStatus.RUNNING)
-            self._gates[task_id].resume()
+            for tid in [task_id, *await self._running_children(task_id)]:
+                if (await self.repo.get(tid)).status == TaskStatus.PAUSED.value:
+                    await self.repo.set_status(tid, await self._active_status(tid))
+                self._gates[tid].resume()
             return
         if row.status in (TaskStatus.INTERRUPTED.value, TaskStatus.PAUSED.value):
             await self.repo.set_status(task_id, TaskStatus.RUNNING)
-            self._start(task_id)
+            self._start(task_id, role=row.agent_role or "main", is_child=row.parent_id is not None)
             if message:
                 # runner is created inside the task; queue message once it exists
                 await asyncio.sleep(0)
@@ -229,6 +286,14 @@ class TaskManager:
                     r.user_messages.append(message[:2000])
             return
         raise ConflictError(f"cannot resume a task in status {row.status}")
+
+    async def _active_status(self, task_id: str) -> TaskStatus:
+        """Status for a live task leaving PAUSED: still WAITING_APPROVAL if its in-flight action awaits a human."""
+        steps = await self.repo.steps(task_id)
+        last_action = next((s for s in reversed(steps) if s.kind == "action"), None)
+        if last_action is not None and last_action.status == "awaiting_approval":
+            return TaskStatus.WAITING_APPROVAL
+        return TaskStatus.RUNNING
 
     async def emergency_stop(self) -> list[str]:
         cancelled = [tid for tid in list(self._tasks) if self.is_running(tid)]

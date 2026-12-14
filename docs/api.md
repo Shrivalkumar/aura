@@ -19,15 +19,28 @@ SystemStatus = {
   killswitch: { engaged: boolean, reason: string|null, since: string|null },
   providers: ProviderStatus[],
   tools: { count: number, categories: Record<string, number> },
-  computer: { browser: { available: boolean, detail: string }, desktop: { available: boolean, detail: string } },
+  computer: { browser: { available: boolean, detail: string }, desktop: DesktopStatus },
   memory: { backend: "sqlite-vector"|"qdrant"|"lexical", embeddings: boolean, detail: string },
   sandboxed: boolean,
   workspace_dirs: string[],
   running_tasks: number
 }
+DesktopStatus = {
+  available: boolean, detail: string,
+  capabilities?: string[],          // e.g. screenshot, accessibility, windows, active_window, click, type, keys, scroll, drag, open_app
+  platform?: "darwin"|"linux"|string,
+  host_control?: boolean,           // AURA_DESKTOP_HOST_CONTROL opt-in (input on a non-sandboxed host)
+  sandboxed?: boolean,
+  accessibility?: boolean,          // macOS: Accessibility permission granted to the responsible app
+  screen_recording?: boolean,       // macOS: Screen Recording permission granted
+  responsible_app?: string|null,    // macOS: the app permissions must be granted to (usually the terminal)
+  python?: string                   // the Python binary path (fallback target for permissions)
+}
 ```
 
 ## Tasks
+Child tasks created by delegation carry `options.parent_subtask_id`; delegate steps record `output.child_task_id`. Step error codes include `interrupted`, `stopped_before_run`, `delegation_stopped`.
+
 Task status values: `pending | planning | running | paused | waiting_approval | completed | failed | cancelled | interrupted`.
 
 ```ts

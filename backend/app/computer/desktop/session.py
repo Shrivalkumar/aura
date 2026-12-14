@@ -1,18 +1,17 @@
 """Desktop session: honest, host-dependent capabilities.
 
-* Screenshots: ``mss`` (macOS / Linux X11 / Windows). On macOS the process
-  needs the Screen Recording permission; without it macOS returns an image
-  containing only the wallpaper/menu bar — this cannot be detected reliably,
-  so a warning is attached to every macOS observation.
-* Input (click/type/keys/scroll/drag): **only** on Linux X11 with ``DISPLAY``
-  set and ``xdotool`` installed. Other hosts do not advertise these
-  capabilities and the methods raise ``ComputerCapabilityUnsupported``.
-* Active window: ``xdotool getactivewindow getwindowname`` (Linux) or the
-  frontmost application name via ``osascript`` (macOS, read-only).
+* **macOS** (with the ``macos`` extra / pyobjc): see ``macos.py``. Screenshots need the
+  Screen Recording permission, the accessibility element tree needs Accessibility, and
+  input (Quartz CGEvent click/type/keys/scroll/drag, opening apps) additionally needs the
+  operator opt-in ``AURA_DESKTOP_HOST_CONTROL=true`` (or ``AURA_SANDBOXED=true``). Missing
+  permissions are reported precisely and the capability is not advertised.
+  Without pyobjc: ``mss`` screenshot + frontmost app name via ``osascript`` (read-only).
+* **Linux X11**: ``mss`` screenshots; input via ``xdotool`` when ``DISPLAY`` is set.
+* **Windows**: screenshot only.
 
 All subprocesses are spawned with an argv list (never a shell) and a timeout.
-Coordinates are in screenshot pixels of the primary monitor; on HiDPI/Retina
-displays these are physical pixels.
+Coordinates are in pixels of the screenshot the model saw (``Observation.display``
+describes the mapping; on macOS they are converted to points for input events).
 """
 
 from __future__ import annotations
@@ -24,11 +23,21 @@ import importlib.util
 import os
 import shutil
 import sys
-from typing import Literal
+from typing import Any, Literal
 
 from PIL import Image
 
-from app.computer.base import ComputerSession, Observation, Screenshot
+from app.computer.base import ComputerSession, Observation, Screenshot, UIElement
+from app.computer.desktop.macos import (
+    INPUT_CAPS,
+    AppInfo,
+    KillSwitchLike,
+    MacDesktop,
+    MacHost,
+    PyObjCHost,
+    pyobjc_available,
+    responsible_app,
+)
 from app.core.errors import (
     BackendUnavailable,
     ComputerCapabilityUnsupported,
@@ -37,7 +46,6 @@ from app.core.errors import (
 )
 from app.perception.screenshots import decode_png, downscale, encode_png
 
-INPUT_CAPS = frozenset({"click", "type", "keys", "scroll", "drag"})
 _SUBPROCESS_TIMEOUT_S = 5.0
 
 
@@ -68,7 +76,10 @@ def detect_capabilities(platform: str | None = None, env: dict[str, str] | None 
             notes.append("mss not installed: no screenshots")
         if shutil.which("osascript"):
             caps.add("active_window")
-        notes.append("input control not implemented on macOS (screenshot/read-only)")
+        notes.append(
+            "macOS input control and accessibility need the macos extra (pip install -e '.[macos]'); "
+            "screenshot/read-only until then"
+        )
     elif platform.startswith("win"):
         if has_mss:
             caps.add("screenshot")
@@ -146,13 +157,52 @@ def to_xdotool_keys(keys: str) -> str:
 class DesktopSession(ComputerSession):
     kind: Literal["browser", "desktop"] = "desktop"
 
-    def __init__(self, *, max_screenshot_side: int | None = None) -> None:
-        caps, detail = detect_capabilities()
-        self.capabilities = caps
-        self.detail = detail
+    def __init__(
+        self,
+        *,
+        max_screenshot_side: int | None = None,
+        settings: Any = None,
+        killswitch: KillSwitchLike | None = None,
+        mac_host: MacHost | None = None,
+        platform: str | None = None,
+    ) -> None:
+        self.platform = platform or sys.platform
         self.max_screenshot_side = max_screenshot_side
         self.last_observation: Observation | None = None
         self.last_screenshot: Screenshot | None = None
+        self.host_control = bool(getattr(settings, "desktop_host_control", False))
+        self.sandboxed = bool(getattr(settings, "sandboxed", False))
+        self.mac: MacDesktop | None = None
+        self._init_error: str | None = None
+        if self.platform == "darwin" and (mac_host is not None or pyobjc_available()):
+            try:
+                host: MacHost = mac_host if mac_host is not None else PyObjCHost()
+                self.mac = MacDesktop(
+                    host,
+                    host_control=self.host_control,
+                    sandboxed=self.sandboxed,
+                    killswitch=killswitch,
+                    max_screenshot_side=max_screenshot_side,
+                    responsible=responsible_app() if mac_host is None else None,
+                )
+            except Exception as exc:  # pyobjc present but broken: degrade to the read-only path
+                self._init_error = f"macOS backend failed to load: {type(exc).__name__}: {exc}"
+        self.capabilities: frozenset[str] = frozenset()
+        self.detail = ""
+        self.refresh_capabilities()
+
+    def refresh_capabilities(self) -> frozenset[str]:
+        """Re-probe OS permissions (cheap) so a permission granted at runtime is picked up honestly."""
+        if self.mac is not None:
+            self.mac.probe_permissions()
+            caps, notes = self.mac.capabilities()
+            self.capabilities = caps
+            self.detail = "; ".join(notes) if notes else "full macOS desktop control (host control enabled)"
+        else:
+            caps, detail = detect_capabilities(self.platform)
+            self.capabilities = caps
+            self.detail = f"{self._init_error}; {detail}" if self._init_error else detail
+        return self.capabilities
 
     @property
     def available(self) -> bool:
@@ -165,13 +215,65 @@ class DesktopSession(ComputerSession):
         return None
 
     async def health(self) -> tuple[bool, str]:
+        self.refresh_capabilities()
         return self.available, self.detail
 
+    def status_info(self) -> dict[str, Any]:
+        """Platform/permission detail for ``/api/system/status``."""
+        self.refresh_capabilities()
+        info: dict[str, Any] = {"platform": self.platform, "host_control": self.host_control}
+        if self.mac is not None:
+            info.update(self.mac.status())
+        return info
+
     def _require(self, cap: str) -> None:
-        if cap not in self.capabilities:
-            raise ComputerCapabilityUnsupported(
-                f"desktop '{cap}' is not available on this host", details={"detail": self.detail}
-            )
+        if cap in self.capabilities:
+            return
+        self.refresh_capabilities()
+        if cap in self.capabilities:
+            return
+        if self.mac is not None:
+            raise self.mac.unsupported(cap)
+        raise ComputerCapabilityUnsupported(
+            f"desktop '{cap}' is not available on this host", details={"detail": self.detail}
+        )
+
+    # ------------------------------------------------------------------ safety-relevant introspection (sync)
+    def frontmost(self) -> AppInfo | None:
+        """Frontmost application (live on macOS; last observed window name elsewhere)."""
+        if self.mac is not None:
+            return self.mac.frontmost()
+        name = self.last_observation.active_app if self.last_observation else None
+        return AppInfo(name=name) if name else None
+
+    def element_info(self, ref: str) -> UIElement | None:
+        if self.last_observation is None:
+            return None
+        return next((e for e in self.last_observation.elements if e.ref == ref), None)
+
+    def hit_test(self, x: float, y: float) -> UIElement | None:
+        """Element at a screenshot-space point: live accessibility hit-test (macOS) or None."""
+        if self.mac is not None:
+            return self.mac.hit_test(x, y)
+        return None
+
+    def focused_element(self) -> UIElement | None:
+        return self.mac.focused_element() if self.mac is not None else None
+
+    def front_window_title(self, app: AppInfo | None = None) -> str:
+        if self.mac is not None:
+            return self.mac.front_window_title(app if app is not None else self.mac.frontmost())
+        return self.last_observation.windows[0] if self.last_observation and self.last_observation.windows else ""
+
+    async def digest(self) -> str:
+        """State hash for before/after verification that does not invalidate the model's element refs."""
+        if self.mac is not None:
+            return await asyncio.to_thread(self.mac.state_digest)
+        saved = self.last_observation
+        try:
+            return (await self.observe(screenshot="screenshot" in self.capabilities)).fingerprint
+        finally:
+            self.last_observation = saved
 
     # ------------------------------------------------------------------ perception
     def _grab(self) -> Image.Image:
@@ -188,6 +290,10 @@ class DesktopSession(ComputerSession):
 
     async def screenshot(self) -> Screenshot:
         self._require("screenshot")
+        if self.mac is not None:
+            shot = await asyncio.to_thread(self.mac.capture)
+            self.last_screenshot = shot
+            return shot
         img = await asyncio.to_thread(self._grab)
         if self.max_screenshot_side:
             img = downscale(img, self.max_screenshot_side)
@@ -198,6 +304,9 @@ class DesktopSession(ComputerSession):
     async def active_window(self) -> str | None:
         if "active_window" not in self.capabilities:
             return None
+        if self.mac is not None:
+            app = await asyncio.to_thread(self.mac.frontmost)
+            return app.name if app else None
         try:
             if sys.platform == "darwin":
                 return await _run(
@@ -215,6 +324,9 @@ class DesktopSession(ComputerSession):
     async def list_windows(self, limit: int = 30) -> list[str]:
         if "windows" not in self.capabilities:
             return []
+        if self.mac is not None:
+            wins = await asyncio.to_thread(self.mac.host.windows, limit)
+            return [f"{w.owner}: {w.title}"[:120] if w.title else w.owner[:120] for w in wins]
         try:
             ids = (await _run(["xdotool", "search", "--onlyvisible", "--name", "."])).split()
         except BackendUnavailable:
@@ -230,6 +342,13 @@ class DesktopSession(ComputerSession):
         return names
 
     async def observe(self, *, screenshot: bool = True, max_elements: int = 150) -> Observation:
+        if self.mac is not None:
+            caps = self.refresh_capabilities()
+            mobs = await self.mac.observe(screenshot=screenshot, max_elements=max_elements, caps=caps)
+            if mobs.screenshot is not None:
+                self.last_screenshot = mobs.screenshot
+            self.last_observation = mobs
+            return mobs
         warnings: list[str] = []
         shot: Screenshot | None = None
         if "screenshot" in self.capabilities:
@@ -260,6 +379,8 @@ class DesktopSession(ComputerSession):
 
     def remember_observation(self, obs: Observation) -> None:
         self.last_observation = obs
+        if self.mac is not None:
+            self.mac.last_observation = obs
 
     def _ref_center(self, ref: str) -> tuple[float, float]:
         el = None
@@ -283,6 +404,9 @@ class DesktopSession(ComputerSession):
         double: bool = False,
     ) -> None:
         self._require("click")
+        if self.mac is not None:
+            await self.mac.click(ref=ref, x=x, y=y, button=button, double=double)
+            return
         if ref:
             x, y = self._ref_center(ref)
         if x is None or y is None:
@@ -295,6 +419,9 @@ class DesktopSession(ComputerSession):
 
     async def type_text(self, text: str, *, ref: str | None = None, clear: bool = False, submit: bool = False) -> None:
         self._require("type")
+        if self.mac is not None:
+            await self.mac.type_text(text, ref=ref, clear=clear, submit=submit)
+            return
         if ref:
             await self.click(ref=ref)
         if clear:
@@ -305,10 +432,26 @@ class DesktopSession(ComputerSession):
 
     async def press_keys(self, keys: str) -> None:
         self._require("keys")
+        if self.mac is not None:
+            await self.mac.press_chord(keys)
+            return
         await _run(["xdotool", "key", "--clearmodifiers", "--", to_xdotool_keys(keys)])
 
-    async def scroll(self, *, dx: float = 0, dy: float = 600, ref: str | None = None) -> None:
+    async def scroll(
+        self,
+        *,
+        dx: float = 0,
+        dy: float = 600,
+        ref: str | None = None,
+        x: float | None = None,
+        y: float | None = None,
+    ) -> None:
         self._require("scroll")
+        if self.mac is not None:
+            await self.mac.scroll(dx=dx, dy=dy, ref=ref, x=x, y=y)
+            return
+        if not ref and x is not None and y is not None:
+            await _run(["xdotool", "mousemove", str(round(x)), str(round(y))])
         if ref:
             x, y = self._ref_center(ref)
             await _run(["xdotool", "mousemove", str(round(x)), str(round(y))])
@@ -326,6 +469,9 @@ class DesktopSession(ComputerSession):
         to_xy: tuple[float, float] | None = None,
     ) -> None:
         self._require("drag")
+        if self.mac is not None:
+            await self.mac.drag(self.mac.drag_point(from_ref, from_xy), self.mac.drag_point(to_ref, to_xy))
+            return
         start = self._ref_center(from_ref) if from_ref else from_xy
         end = self._ref_center(to_ref) if to_ref else to_xy
         if start is None or end is None:
@@ -333,5 +479,12 @@ class DesktopSession(ComputerSession):
         await _run(["xdotool", "mousemove", str(round(start[0])), str(round(start[1])), "mousedown", "1"])
         await _run(["xdotool", "mousemove", str(round(end[0])), str(round(end[1])), "mouseup", "1"])
 
+    async def open_app(self, name: str) -> AppInfo | None:
+        """Open/activate an application by name (macOS only). Returns the frontmost app afterwards."""
+        self._require("open_app")
+        if self.mac is None:
+            raise ComputerCapabilityUnsupported("opening applications is only implemented on macOS")
+        return await self.mac.open_app(name)
 
-__all__ = ["DesktopSession", "detect_capabilities", "to_xdotool_keys"]
+
+__all__ = ["INPUT_CAPS", "DesktopSession", "detect_capabilities", "to_xdotool_keys"]

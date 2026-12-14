@@ -44,7 +44,10 @@ class Observer:
                 log.warning("observation_screenshot_save_failed", task_id=task_id, exc_info=True)
         changed = self._last_fp.get(task_id) != obs.fingerprint
         self._last_fp[task_id] = obs.fingerprint
-        injection = detect_injection(obs.text) + [h for e in obs.elements for h in detect_injection(e.name)][:5]
+        extra = [e.name for e in obs.elements]
+        if source == "desktop":  # window titles and app names are screen content too
+            extra += [*obs.windows, obs.active_app or ""]
+        injection = detect_injection(obs.text) + [h for t in extra for h in detect_injection(t)][:5]
         self.bus.publish(
             "task.observation",
             task_id,
@@ -53,6 +56,32 @@ class Observer:
             screenshot_id=screenshot_id,
             active_app=obs.active_app,
         )
+        render = self._desktop_text if source == "desktop" else self._browser_text
+        text = render(obs, changed, source)
+        return text, {
+            "screenshot_id": screenshot_id,
+            "url": obs.url,
+            "title": obs.title,
+            "fingerprint": obs.fingerprint,
+            "injection": injection,
+        }
+
+    @staticmethod
+    def _element_lines(obs: Any, *, with_position: bool) -> list[str]:
+        els = []
+        for e in obs.elements[:120]:
+            label = (e.name or "").replace("\n", " ")[:80]
+            val = f" value={e.value[:40]!r}" if e.value else ""
+            flags = [k for k in ("secure", "disabled", "focused", "in_dialog") if e.attributes.get(k) == "true"]
+            if with_position and e.bbox is not None:
+                cx, cy = e.bbox.center
+                flags.append(f"at {cx:.0f},{cy:.0f}")
+            if not e.interactive:
+                flags.append("static")
+            els.append(f"[{e.ref}] {e.role} {label!r}{val}" + (f" ({', '.join(flags)})" if flags else ""))
+        return els
+
+    def _browser_text(self, obs: Any, changed: bool, source: str) -> str:
         lines = []
         if obs.url:
             lines.append(f"URL: {obs.url}")
@@ -70,13 +99,28 @@ class Observer:
             els.append(f"[{e.ref}] {e.role} {label!r}{val}{'' if e.interactive else ' (static)'}")
         body = "ELEMENTS:\n" + "\n".join(els) + "\n\nVISIBLE TEXT:\n" + obs.text[:3500]
         lines.append(wrap_untrusted(body, source=obs.url or source, max_chars=9000))
-        return "\n".join(lines), {
-            "screenshot_id": screenshot_id,
-            "url": obs.url,
-            "title": obs.title,
-            "fingerprint": obs.fingerprint,
-            "injection": injection,
-        }
+        return "\n".join(lines)
+
+    def _desktop_text(self, obs: Any, changed: bool, source: str = "desktop") -> str:
+        """Desktop: everything read from the screen (app/window names, labels, text) is untrusted."""
+        lines = ["Environment: desktop (the user's real screen)"]
+        if obs.display is not None:
+            lines.append(f"Coordinates: {obs.display.describe()}. Prefer element refs over coordinates.")
+        lines.append(f"Perception: {', '.join(obs.perception_layers) or 'none'}")
+        lines.append(f"State changed since last observation: {'yes' if changed else 'no'}")
+        if obs.warnings:
+            lines.append("Warnings: " + "; ".join(obs.warnings))
+        body = (
+            f"ACTIVE APP: {obs.active_app or 'unknown'}\n"
+            + "WINDOWS: "
+            + "; ".join(w[:80] for w in obs.windows[:15])
+            + "\n\nELEMENTS (focused window):\n"
+            + ("\n".join(self._element_lines(obs, with_position=True)) or "(none)")
+            + "\n\nVISIBLE TEXT:\n"
+            + obs.text[:3000]
+        )
+        lines.append(wrap_untrusted(body, source="desktop screen", max_chars=10000))
+        return "\n".join(lines)
 
     def _workspace(self) -> str:
         root = self.path_guard.default_root

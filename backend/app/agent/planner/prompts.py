@@ -8,7 +8,7 @@ from typing import Any
 from app.security.injection import UNTRUSTED_POLICY
 from app.tools.base import Tool
 
-PROMPT_VERSION = "2026-12-14.2"
+PROMPT_VERSION = "2026-12-14.3"
 
 ROLE_PROMPTS: dict[str, str] = {
     "main": "You are AURA, an autonomous computer-use agent that completes multi-step objectives reliably.",
@@ -81,6 +81,39 @@ Instructions:
 - Set max_steps per subtask realistically (most need 2-8 tool calls).
 - List assumptions you make. Put information that truly must come from the user (and cannot be safely assumed) in missing_information; otherwise leave it empty.
 - Only plan actions achievable with the available tools."""
+
+
+# What each specialist can do, for the planner when delegation is enabled. Keep in sync with
+# app/agent/delegation/roles.py (tool categories per role).
+DELEGATION_ROLES: dict[str, str] = {
+    "coding": "creates and edits files and code, runs commands and tests (filesystem, terminal, development tools)",
+    "data_analysis": "reads data files, computes results with commands and writes files (filesystem, terminal)",
+    "reporting": "writes Markdown reports and other documents (filesystem tools only)",
+    "verification": "independently checks results with READ-ONLY tools; it cannot create or change anything",
+    "research": "gathers information from web pages and saves notes (browser, filesystem); browser environment only",
+    "browser": "operates web pages (browser tools only); browser environment only",
+}
+
+
+def delegation_instructions(environment: str, parallel: bool) -> str:
+    roles = {k: v for k, v in DELEGATION_ROLES.items() if environment == "browser" or k not in ("research", "browser")}
+    lines = "\n".join(f"- {k}: {v}" for k, v in roles.items())
+    par = (
+        "Subtasks whose dependencies are done run IN PARALLEL, so only add depends_on when a subtask really needs "
+        "another subtask's result (e.g. a report needs the data file); leave genuinely independent subtasks "
+        "without depends_on."
+        if parallel
+        else "Subtasks run one at a time in dependency order; still use depends_on for real data dependencies."
+    )
+    return f"""DELEGATION IS ENABLED. Each subtask is executed by a separate specialist agent. Set assigned_agent on
+EVERY subtask to exactly one of these roles:
+{lines}
+- main: the coordinating agent does it itself (only when no specialist fits).
+A specialist sees ONLY its own subtask (title, description, postconditions) plus the overall objective, and only has
+its role's tools. Write self-contained descriptions: include exact file paths, names, values and content requirements.
+{par}
+Do not add a separate verification subtask unless the objective asks for one: the coordinator verifies the final result.
+"""
 
 
 def action_prompt(

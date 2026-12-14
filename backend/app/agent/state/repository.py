@@ -139,6 +139,15 @@ class TaskRepository:
             self.bus.publish("task.result", task_id, result=result)
         return row
 
+    async def find_child(self, parent_id: str, subtask_id: str) -> TaskRow | None:
+        """Most recent child task created by delegation for ``subtask_id`` of ``parent_id``."""
+        async with self.db.session() as s:
+            q = select(TaskRow).where(TaskRow.parent_id == parent_id).order_by(TaskRow.created_at.desc())
+            for row in (await s.execute(q)).scalars():
+                if (row.options or {}).get("parent_subtask_id") == subtask_id:
+                    return row
+        return None
+
     async def update(self, task_id: str, **fields: Any) -> None:
         async with self.db.session() as s:
             row = await s.get(TaskRow, task_id)
@@ -227,8 +236,16 @@ class TaskRepository:
                 else:
                     r.status = TaskStatus.INTERRUPTED.value
                 ids.append(r.id)
-            # Steps whose outcome is unknown
-            q = select(StepRow).where(StepRow.task_id.in_(ids), StepRow.status.in_(["running", "awaiting_approval"]))
+            # Steps whose outcome is unknown. Tasks already marked interrupted by a graceful shutdown are
+            # included: cancellation stops the runner before it can record the in-flight step's outcome.
+            already = (
+                await s.execute(select(TaskRow.id).where(TaskRow.status == TaskStatus.INTERRUPTED.value))
+            ).scalars()
+            affected = [*ids, *already]
+            q = select(StepRow).where(
+                StepRow.task_id.in_(affected),
+                StepRow.status.in_(["proposed", "running", "awaiting_approval"]),
+            )
             for st in (await s.execute(q)).scalars():
                 st.status = "failed"
                 st.error = {
