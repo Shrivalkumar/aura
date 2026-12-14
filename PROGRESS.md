@@ -58,10 +58,16 @@ Phases 0–3 are done. Phase 4 (memory and skills) and Phase 6 (security) are mo
 ## Next recommended actions
 1. Run the full benchmark: `backend/.venv/bin/python benchmarks/run.py`. Add `--auto-approve` only if you accept auto-approval for the dev tasks.
 2. Follow-up security review: MCP output handling, episodic `to_prompt`, router retry bounds.
-3. Phase 7:
-   - Benchmark harness with at least 20 tasks in `benchmarks/`, storing results in `benchmarks/results/`.
-   - Build the Docker images and test `docker compose up`.
-4. Contract requests from sub-agents (see Known issues).
+3. Build the Docker images and test `docker compose up`, then push and confirm CI passes.
+4. Run delegation and parallel subtasks, and resume after an interruption, with a live model.
+5. Contract and cleanup requests from the sub-agents:
+   - Move `BillingRequired` to `core/errors`; make `CapabilityUnsupported` not an LLMError.
+   - Add `input_type` to `embed`, a `ComputerManager` Protocol and a `mcp_enabled` setting.
+   - Enforce `CommandPolicy.allow_network` in `check()`.
+   - Close the remaining `.git/config` filter-driver risk.
+   - Validate builtin skills by actually running them.
+   - Update api.md: memory search modes, skill fields, screenshot `?token=`, the `task.created` payload.
+6. OpenTelemetry exporter. Real X11 desktop-input test in the sandbox container.
 
 ## How to resume
 ```bash
