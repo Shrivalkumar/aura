@@ -276,6 +276,7 @@ class TaskRunner:
                         tools,
                         memory_ctx,
                         task_id=self.task_id,
+                        extra=self._folders_note(),
                         delegate=self._delegating(opts),
                         parallel=opts.parallel,
                     ),
@@ -531,9 +532,24 @@ class TaskRunner:
         tool = self.registry.get(decision.tool) if self.registry.has(decision.tool) else None
         return not (tool is not None and tool.spec.idempotent)
 
+    def _folders_note(self) -> str:
+        """Tell the model which folders file tools may use (trusted config, not external content)."""
+        guard = getattr(self.observer, "path_guard", None)
+        roots = [str(r) for r in getattr(guard, "roots", [])]
+        if not roots:
+            return ""
+        note = f"ALLOWED FOLDERS for file tools: default (relative paths) = {roots[0]}"
+        if len(roots) > 1:
+            note += "; also allowed via ABSOLUTE paths: " + ", ".join(roots[1:])
+            note += ". To put a file in one of those folders, pass its absolute path to fs_write."
+        return note + " Paths outside these folders are refused."
+
     async def _observe(self, opts: TaskOptions, wm: Any) -> tuple[str, dict[str, Any]]:
         try:
             text, meta = await self.observer.observe(self.task_id, opts.environment)
+            if opts.environment != "none":
+                note = self._folders_note()
+                text = f"{note}\n{text}" if note else text
         except AuraError as e:
             return f"(observation failed: {e.message})", {}
         except Exception as e:
@@ -723,7 +739,7 @@ class TaskRunner:
                     memory_ctx,
                     plan,
                     reason,
-                    "\n".join(self.evidence),
+                    "\n".join(self.evidence) + ("\n" + self._folders_note() if self._folders_note() else ""),
                     task_id=self.task_id,
                     delegate=self._delegating(opts),
                     parallel=opts.parallel,

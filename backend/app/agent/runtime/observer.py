@@ -136,4 +136,8 @@ class Observer:
                 entries.append(f"{rel}{'/' if p.is_dir() else ''}")
         except OSError as e:
             return f"(could not list workspace: {e})"
-        return f"WORKSPACE ROOT: {root}\nFILES:\n" + ("\n".join(entries) or "(empty)")
+        others = [str(r) for r in self.path_guard.roots[1:]]
+        extra = (
+            "\nOTHER ALLOWED FOLDERS (use absolute paths to put files there): " + ", ".join(others) if others else ""
+        )
+        return f"WORKSPACE ROOT: {root}{extra}\nFILES:\n" + ("\n".join(entries) or "(empty)")

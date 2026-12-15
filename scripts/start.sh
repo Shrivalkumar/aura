@@ -3,6 +3,7 @@
 #
 #   ./scripts/start.sh                       # work folder: ~/AURA-Workspace
 #   ./scripts/start.sh --workspace ~/Projects/demo
+#   ./scripts/start.sh --workspace ~/AURA-Workspace --workspace ~/Desktop   # several folders (first = default)
 #   ./scripts/start.sh --port 8010           # backend port (default 8010, avoids anything on 8000)
 #   ./scripts/start.sh --no-open             # don't open the browser
 #
@@ -11,12 +12,12 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PORT=8010
-WORKSPACE="${HOME}/AURA-Workspace"
+WORKSPACES=()
 OPEN=1
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --workspace) WORKSPACE="$2"; shift 2 ;;
+    --workspace) WORKSPACES+=("$2"); shift 2 ;;
     --port) PORT="$2"; shift 2 ;;
     --no-open) OPEN=0; shift ;;
     -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
@@ -24,12 +25,23 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+[[ ${#WORKSPACES[@]} -eq 0 ]] && WORKSPACES=("${HOME}/AURA-Workspace")
+
 # --- safety: never let the agent loose on the home folder or the system root
-WORKSPACE="$(mkdir -p "$WORKSPACE" && cd "$WORKSPACE" && pwd)"
-if [[ "$WORKSPACE" == "$HOME" || "$WORKSPACE" == "/" ]]; then
-  echo "Refusing to use $WORKSPACE as the workspace. Pick a dedicated folder." >&2
-  exit 1
-fi
+RESOLVED=()
+for w in "${WORKSPACES[@]}"; do
+  w="${w/#\~/$HOME}"
+  w="$(mkdir -p "$w" && cd "$w" && pwd)"
+  if [[ "$w" == "$HOME" || "$w" == "/" ]]; then
+    echo "Refusing to use $w as a workspace. Pick a dedicated folder." >&2
+    exit 1
+  fi
+  case "$ROOT/" in "$w"/*)
+    echo "note: $w contains AURA itself ($ROOT). That folder stays protected: the agent can't edit AURA's own files." ;;
+  esac
+  RESOLVED+=("$w")
+done
+WS_JSON="$(printf '"%s",' "${RESOLVED[@]}")"; WS_JSON="[${WS_JSON%,}]"
 
 # --- prerequisites
 [[ -x "$ROOT/backend/.venv/bin/uvicorn" ]] || {
@@ -54,12 +66,12 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-echo "Workspace (the only folder AURA can touch): $WORKSPACE"
+echo "Folders AURA can touch: ${RESOLVED[*]}  (new files go to ${RESOLVED[0]} unless you name another folder)"
 
 # --- backend (reads keys from .env; workspace set for this run only)
 (
   cd "$ROOT/backend"
-  AURA_WORKSPACE_DIRS="[\"$WORKSPACE\"]" \
+  AURA_WORKSPACE_DIRS="$WS_JSON" \
   AURA_CORS_ORIGINS='["http://localhost:5173","http://127.0.0.1:5173"]' \
     exec .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port "$PORT"
 ) >"$LOGDIR/backend.log" 2>&1 &

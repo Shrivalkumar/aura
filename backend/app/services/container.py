@@ -18,7 +18,7 @@ from app.agent.runtime.observer import Observer
 from app.agent.runtime.skill_task import SkillTaskRunner
 from app.agent.state.repository import TaskRepository
 from app.computer.base import ComputerManagerProtocol
-from app.config.settings import Settings
+from app.config.settings import BACKEND_ROOT, Settings
 from app.core.events import EventBus
 from app.database.models import LLMCallRow
 from app.database.session import Database
@@ -157,7 +157,8 @@ def build_container(settings: Settings, *, llm_override: Any = None) -> Containe
     audit = AuditLog(db)
     approvals = ApprovalService(db, bus, audit, timeout_s=settings.approval_timeout_s)
     policy = PolicyEngine(parse_levels(settings.auto_approve_levels), killswitch)
-    path_guard = PathGuard(settings.workspace_dirs)
+    # AURA's own project directory and data dir are never writable by the agent (see PathGuard).
+    path_guard = PathGuard(settings.workspace_dirs, protected=[BACKEND_ROOT.parent, settings.data_dir])
     command_policy = CommandPolicy(allow_network=settings.allow_network_for_commands)
     repo = TaskRepository(db, bus)
 

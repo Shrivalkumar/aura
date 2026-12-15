@@ -529,7 +529,8 @@ class FsWrite(Tool):
     spec: ClassVar[ToolSpec] = ToolSpec(
         name="fs_write",
         description=(
-            "Write a UTF-8 text file in the workspace. mode='overwrite' replaces it atomically, 'append' adds to "
+            "Write a UTF-8 text file (relative path = default workspace; an absolute path may target any "
+            "allowed folder). mode='overwrite' replaces it atomically, 'append' adds to "
             "the end, 'create_only' fails if it already exists. Parent directories are created by default."
         ),
         permissions=frozenset({Permission.WRITE}),

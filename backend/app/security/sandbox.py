@@ -36,12 +36,34 @@ def is_forbidden_name(name: str) -> bool:
 
 
 class PathGuard:
-    def __init__(self, roots: list[Path]) -> None:
+    """Confines paths to workspace roots.
+
+    ``protected`` directories (AURA's own installation and data) are refused even when they lie
+    inside an allowed root, e.g. a user who allows ``~/Desktop`` while AURA lives in
+    ``~/Desktop/AURA``: the agent must never be able to edit its own code, config or database.
+    A workspace root that itself lies inside a protected directory (the default
+    ``backend/data/workspace``) stays usable.
+    """
+
+    def __init__(self, roots: list[Path], protected: list[Path] | None = None) -> None:
         if not roots:
             raise ValueError("PathGuard requires at least one workspace root")
         self.roots = [r.expanduser().resolve() for r in roots]
+        self.protected = [p.expanduser().resolve() for p in (protected or [])]
         for r in self.roots:
             r.mkdir(parents=True, exist_ok=True)
+
+    def _in_protected(self, resolved: Path) -> bool:
+        for prot in self.protected:
+            inside = resolved == prot or resolved.is_relative_to(prot)
+            # allowed only through a workspace root that is itself inside the protected dir
+            via_inner_root = any(
+                (r == prot or r.is_relative_to(prot)) and (resolved == r or resolved.is_relative_to(r))
+                for r in self.roots
+            )
+            if inside and not via_inner_root:
+                return True
+        return False
 
     @property
     def default_root(self) -> Path:
@@ -62,6 +84,10 @@ class PathGuard:
         )
         if any(part in _FORBIDDEN_NAMES for part in rel_parts):
             raise PathOutsideSandbox(f"access to protected path is forbidden: {path}", details={"path": str(path)})
+        if self._in_protected(resolved):
+            raise PathOutsideSandbox(
+                f"access to AURA's own installation/data is forbidden: {path}", details={"path": str(path)}
+            )
         if must_exist and not resolved.exists():
             from app.core.errors import NotFoundError
 
